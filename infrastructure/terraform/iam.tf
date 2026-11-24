@@ -68,6 +68,38 @@ resource "aws_iam_role_policy" "backend_execution" {
   })
 }
 
+resource "aws_iam_role" "backend_task" {
+  count = local.backend_enabled ? 1 : 0
+
+  name               = "${local.backend_name}-task"
+  description        = "ECS backend task role for ECS Exec"
+  assume_role_policy = aws_iam_role.ecs_task_execution.assume_role_policy
+
+  tags = {
+    Name = "${local.backend_name}-task"
+  }
+}
+
+resource "aws_iam_role_policy" "backend_exec" {
+  count = local.backend_enabled ? 1 : 0
+
+  name = "ecs-exec"
+  role = aws_iam_role.backend_task[0].name
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect = "Allow"
+      Action = [
+        "ssmmessages:CreateControlChannel",
+        "ssmmessages:CreateDataChannel",
+        "ssmmessages:OpenControlChannel",
+        "ssmmessages:OpenDataChannel",
+      ]
+      Resource = "*"
+    }]
+  })
+}
+
 resource "aws_iam_role" "checker_execution" {
   count = local.checker_enabled ? 1 : 0
 

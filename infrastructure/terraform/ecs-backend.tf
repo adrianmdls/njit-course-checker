@@ -42,6 +42,7 @@ resource "aws_ecs_task_definition" "backend" {
   cpu                      = "256"
   memory                   = "512"
   execution_role_arn       = aws_iam_role.backend_execution[0].arn
+  task_role_arn            = aws_iam_role.backend_task[0].arn
 
   runtime_platform {
     operating_system_family = "LINUX"
@@ -94,7 +95,10 @@ resource "aws_ecs_task_definition" "backend" {
     }
   }])
 
-  depends_on = [aws_iam_role_policy.backend_execution]
+  depends_on = [
+    aws_iam_role_policy.backend_execution,
+    aws_iam_role_policy.backend_exec,
+  ]
 
   tags = {
     Name = local.backend_name
@@ -104,12 +108,13 @@ resource "aws_ecs_task_definition" "backend" {
 resource "aws_ecs_service" "backend" {
   count = local.backend_enabled ? 1 : 0
 
-  name             = local.backend_name
-  cluster          = aws_ecs_cluster.main[0].id
-  task_definition  = aws_ecs_task_definition.backend[0].arn
-  desired_count    = 1
-  launch_type      = "FARGATE"
-  platform_version = "1.4.0"
+  name                   = local.backend_name
+  cluster                = aws_ecs_cluster.main[0].id
+  task_definition        = aws_ecs_task_definition.backend[0].arn
+  desired_count          = 1
+  launch_type            = "FARGATE"
+  platform_version       = "1.4.0"
+  enable_execute_command = true
 
   # Cap deployments at one task, allowing brief downtime during replacement.
   deployment_minimum_healthy_percent = 0
