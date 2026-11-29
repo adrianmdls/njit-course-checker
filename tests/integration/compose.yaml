@@ -23,6 +23,7 @@ services:
     volumes:
       - ../../backend/test:/app/test:ro
       - ../../database:/database:ro
+      - ../../infrastructure/db-initializer:/infrastructure/db-initializer:ro
     environment:
       APP_ENV: development
       APP_ORIGIN: http://127.0.0.1:${INTEGRATION_HTTP_PORT:?Set a disposable frontend port}

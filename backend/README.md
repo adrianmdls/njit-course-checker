@@ -257,6 +257,24 @@ only missing migrations to `njit_course_checker` before starting the backend.
 - [05-remove-snapshot-generation.sql](../database/migrations/05-remove-snapshot-generation.sql)
   is an optional, forward-only cleanup for experimental columns. Follow the
   [generation cleanup guide](../docs/development/snapshot-generation-cleanup.md#manual-migration-of-an-existing-volume).
+- [06-email-outbox.sql](../database/migrations/06-email-outbox.sql) adds the
+  verification and outbox tables, a default-off watch preference, and a
+  section revision initialized to zero. Existing users, watches, and sections
+  keep their data. Fresh volumes already have this schema.
+
+For an existing Docker Compose volume or Ubuntu database, back up the
+database and pause writers before applying migration 06 once to
+`njit_course_checker`. Verify the columns and tables afterward. MariaDB DDL
+commits statement by statement. If the migration stops partway through,
+inspect the applied changes before resuming. An application rollback can
+leave the additive schema in place.
+
+The AWS initializer accepts the new schema on an empty database or with a
+matching fingerprint. Existing RDS databases keep the old fingerprint and
+need a separate deployment migration. That deployment should back up and
+verify the old schema, apply migration 06, then compare the result with a
+trusted fresh schema before updating the fingerprint. The normal initializer
+continues to reject mismatches.
 
 ## Tests
 
@@ -293,6 +311,7 @@ published database port.
     -e TEST_DB_HOST=127.0.0.1 -e TEST_DB_PORT=3306 \
     -e TEST_DB_PASSWORD=test-only-password \
     -v "$PWD/backend/test:/app/test:ro" -v "$PWD/database:/database:ro" \
+    -v "$PWD/infrastructure/db-initializer:/infrastructure/db-initializer:ro" \
     njit-backend-test sh -c 'node --test --test-concurrency=1 test/*.test.cjs'
 )
 ```

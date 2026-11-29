@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS Sections (
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
     last_checked_at TIMESTAMP NULL DEFAULT NULL,
     course_id INT UNSIGNED NULL,
+    status_revision BIGINT UNSIGNED NOT NULL DEFAULT 0,
 
     UNIQUE KEY uq_term_crn (term, crn),
 
@@ -66,6 +67,7 @@ CREATE TABLE IF NOT EXISTS Watchlists (
     section_id INT UNSIGNED NOT NULL,
     course_number_label VARCHAR(20) DEFAULT NULL,
     created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    notifications_enabled BOOLEAN NOT NULL DEFAULT FALSE,
 
     UNIQUE KEY uq_user_section (user_id, section_id),
 
@@ -77,5 +79,43 @@ CREATE TABLE IF NOT EXISTS Watchlists (
     CONSTRAINT fk_watchlist_section
         FOREIGN KEY (section_id)
         REFERENCES Sections(id)
-        ON DELETE CASCADE
+        ON DELETE CASCADE,
+
+    CONSTRAINT chk_watchlist_notifications CHECK (notifications_enabled IN (0, 1))
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS EmailVerificationTokens (
+    user_id INT UNSIGNED PRIMARY KEY,
+    email VARCHAR(255) NOT NULL,
+    token_hash BINARY(32) NOT NULL,
+    issued_at DATETIME(6) NOT NULL,
+    expires_at DATETIME(6) NOT NULL,
+
+    CONSTRAINT fk_email_verification_user FOREIGN KEY (user_id) REFERENCES Users(id) ON DELETE CASCADE,
+    CONSTRAINT chk_email_verification_expiry CHECK (expires_at > issued_at)
+) ENGINE=InnoDB;
+
+CREATE TABLE IF NOT EXISTS EmailOutbox (
+    id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+    user_id INT UNSIGNED NOT NULL,
+    email_type ENUM('verification', 'course_availability') NOT NULL,
+    dedupe_key BINARY(32) NOT NULL,
+    payload JSON NULL DEFAULT NULL,
+    status ENUM('pending', 'accepted', 'failed', 'cancelled') NOT NULL DEFAULT 'pending',
+    attempt_count TINYINT UNSIGNED NOT NULL DEFAULT 0,
+    available_at DATETIME(6) NOT NULL,
+    expires_at DATETIME(6) NOT NULL,
+    finished_at DATETIME(6) NULL DEFAULT NULL,
+    last_error_code VARCHAR(48) CHARACTER SET ascii NULL DEFAULT NULL,
+
+    UNIQUE KEY uq_email_outbox_dedupe (dedupe_key),
+    KEY idx_email_outbox_pending (status, available_at, id),
+    KEY idx_email_outbox_user (user_id),
+    CONSTRAINT fk_email_outbox_user FOREIGN KEY (user_id) REFERENCES Users(id) ON DELETE CASCADE,
+    CONSTRAINT chk_email_outbox_attempts CHECK (attempt_count <= 3),
+    CONSTRAINT chk_email_outbox_schedule CHECK (available_at <= expires_at),
+    CONSTRAINT chk_email_outbox_state CHECK (
+        (status = 'pending' AND payload IS NOT NULL AND JSON_TYPE(payload) = 'OBJECT' AND finished_at IS NULL)
+        OR (status IN ('accepted', 'failed', 'cancelled') AND payload IS NULL AND finished_at IS NOT NULL)
+    )
 ) ENGINE=InnoDB;

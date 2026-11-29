@@ -601,6 +601,12 @@ class PipelineTests(unittest.TestCase):
                               "node", "--test", "test/section-activity.test.cjs")
         print(output, flush=True)
 
+    def test_email_schema_and_initializer_regressions(self):
+        output = self.command("exec", "-T", "-e", "TEST_DB_HOST=db", "-e", "TEST_DB_PORT=3306",
+                              "-e", "TEST_DB_PASSWORD=integration-only-password", "backend",
+                              "node", "--test", "test/email-schema.test.cjs")
+        print(output, flush=True)
+
     def test_session_cookie_restoration_and_expiration_regressions(self):
         output = self.command("exec", "-T", "-e", "TEST_DB_HOST=db", "-e", "TEST_DB_PORT=3306",
                               "-e", "TEST_DB_PASSWORD=integration-only-password", "backend",

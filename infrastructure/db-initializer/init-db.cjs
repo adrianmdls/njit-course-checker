@@ -2,7 +2,6 @@ const { createHash, timingSafeEqual } = require('node:crypto');
 const { readFileSync } = require('node:fs');
 const { isIP } = require('node:net');
 const { join } = require('node:path');
-const mysql = require('mysql2/promise');
 
 const APP_USER = 'njit_app';
 const ACCOUNT = "'njit_app'@'%'";
@@ -14,6 +13,8 @@ const GRANTS = {
   sessions: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
   Watchlists: ['SELECT', 'INSERT', 'DELETE'],
 };
+// Schema-only tables are fingerprinted before any runtime grants are added.
+const SCHEMA_TABLES = new Set([...Object.keys(GRANTS), 'EmailVerificationTokens', 'EmailOutbox']);
 
 class InitializationError extends Error {}
 
@@ -33,8 +34,8 @@ function credentials(name) {
   return { user: username, password };
 }
 
-function createStatements(database) {
-  const [use, ...statements] = readFileSync(join(__dirname, '01-schema.sql'), 'utf8')
+function createStatements(database, schemaPath = join(__dirname, '01-schema.sql')) {
+  const [use, ...statements] = readFileSync(schemaPath, 'utf8')
     .replace(/^\s*--[^\r\n]*/gm, '').split(';').map(sql => sql.trim()).filter(Boolean);
   if (!/^[a-z_]+$/.test(database) || use !== `USE ${database}`) {
     throw new InitializationError('DB_NAME must match the packaged schema.');
@@ -42,22 +43,22 @@ function createStatements(database) {
   const tables = new Set();
   const creates = statements.map(sql => {
     const table = /^CREATE TABLE IF NOT EXISTS ([A-Za-z]+) \([\s\S]+\) ENGINE=InnoDB$/.exec(sql)?.[1];
-    if (!table || !Object.hasOwn(GRANTS, table) || tables.has(table)) {
+    if (!table || !SCHEMA_TABLES.has(table) || tables.has(table)) {
       throw new InitializationError('Unexpected statement in 01-schema.sql.');
     }
     tables.add(table);
     // Reject a concurrent external CREATE if a table appears after the preflight.
     return sql.replace('CREATE TABLE IF NOT EXISTS ', 'CREATE TABLE ');
   });
-  if (tables.size !== Object.keys(GRANTS).length) {
-    throw new InitializationError('The schema and table grants disagree.');
+  if (tables.size !== SCHEMA_TABLES.size) {
+    throw new InitializationError('The packaged schema does not match the table allowlist.');
   }
   return creates;
 }
 
 async function schemaFingerprint(connection, creates) {
   const digest = createHash('sha256').update(creates.join(';\n'));
-  for (const table of Object.keys(GRANTS).sort()) {
+  for (const table of [...SCHEMA_TABLES].sort()) {
     const [rows] = await connection.query(`SHOW CREATE TABLE \`${table}\``);
     const definition = rows[0][1];
     // The next ID is row-dependent and is excluded from the definition hash.
@@ -83,8 +84,8 @@ async function prepareSchema(connection, creates) {
     await connection.query('ALTER DATABASE COMMENT = ?', [await schemaFingerprint(connection, creates)]);
     return;
   }
-  if (!stamp || tables.length !== Object.keys(GRANTS).length ||
-      tables.some(([name, type]) => !Object.hasOwn(GRANTS, name) || type !== 'BASE TABLE') ||
+  if (!stamp || tables.length !== SCHEMA_TABLES.size ||
+      tables.some(([name, type]) => !SCHEMA_TABLES.has(name) || type !== 'BASE TABLE') ||
       stamp !== await schemaFingerprint(connection, creates)) {
     throw new InitializationError('The application schema is incomplete, unrecognized, or changed. Review it before retrying.');
   }
@@ -114,6 +115,7 @@ async function existingGrants(connection, database, verifier) {
 }
 
 async function initialize() {
+  const mysql = require('mysql2/promise');
   const master = credentials('MASTER_DB_SECRET');
   const application = credentials('APP_DB_SECRET');
   if (application.user !== APP_USER || application.password.length < 32) {
@@ -168,14 +170,18 @@ async function initialize() {
   }
 }
 
-setTimeout(() => {
-  console.error('Database initialization timed out. Review the database before retrying.');
-  process.exit(1);
-}, 60_000).unref();
+module.exports = { createStatements, prepareSchema };
 
-initialize().then(() => console.log('Database schema and TLS application login verified.')).catch(error => {
-  // Driver messages may contain SQL and JSON parse errors can include secret contents.
-  const code = /^[A-Z][A-Z0-9_]*$/.test(error.code) ? ` (${error.code})` : '';
-  console.error(error instanceof InitializationError ? error.message : `Database initialization failed${code}.`);
-  process.exitCode = 1;
-});
+if (require.main === module) {
+  setTimeout(() => {
+    console.error('Database initialization timed out. Review the database before retrying.');
+    process.exit(1);
+  }, 60_000).unref();
+
+  initialize().then(() => console.log('Database schema and TLS application login verified.')).catch(error => {
+    // Driver messages may contain SQL and JSON parse errors can include secret contents.
+    const code = /^[A-Z][A-Z0-9_]*$/.test(error.code) ? ` (${error.code})` : '';
+    console.error(error instanceof InitializationError ? error.message : `Database initialization failed${code}.`);
+    process.exitCode = 1;
+  });
+}
