@@ -4,6 +4,21 @@ const MySQLStore = require('express-mysql-session')(session);
 const argon2 = require('argon2');
 const { rateLimit } = require('express-rate-limit');
 const crypto = require('node:crypto');
+const { readVerificationKey } = require('./verification-token');
+const { withTransaction, issueVerification, verifyEmail, resendVerification } = require('./email-verification');
+
+class RegistrationConflict extends Error {}
+
+async function insertUser(db, username, email, hash) {
+  try {
+    const [result] = await db.execute('INSERT INTO Users (username, email, password_hash) VALUES (?, ?, ?)',
+      [username, email, hash]);
+    return result.insertId;
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') throw new RegistrationConflict();
+    throw error;
+  }
+}
 
 module.exports = async function createAuth(pool) {
   const production = process.env.APP_ENV === 'production';
@@ -14,6 +29,7 @@ module.exports = async function createAuth(pool) {
   if (!process.env.SESSION_SECRET || Buffer.byteLength(process.env.SESSION_SECRET) < 32) {
     throw new Error('SESSION_SECRET must contain at least 32 random bytes');
   }
+  const verificationKey = readVerificationKey();
   // The migration must be applied explicitly; do not create schema on startup.
   await pool.query('SELECT session_id, expires, data FROM sessions LIMIT 0');
   const store = new MySQLStore({ createDatabaseTable: false, endConnectionOnClose: false, clearExpired: false,
@@ -47,6 +63,7 @@ module.exports = async function createAuth(pool) {
   // Run before session access and expensive password hashing.
   router.use('/login', limiter(10, 15 * 60 * 1000));
   router.use('/register', limiter(5, 60 * 60 * 1000));
+  router.post('/resend-verification', limiter(10, 60 * 1000));
   router.use(express.json({ limit: '8kb' }));
   const sessionOptions = { name: cookieName, secret: process.env.SESSION_SECRET, store,
     resave: false, saveUninitialized: false, rolling: true, cookie };
@@ -89,14 +106,41 @@ module.exports = async function createAuth(pool) {
       return res.status(400).json({ error: 'Use a 3–50 character username (letters, numbers, underscores), a valid email, and a 15–128 character password.' });
     }
     const hash = await argon2.hash(password, hashOptions);
+    const address = email.trim().toLowerCase();
     try {
-      await pool.execute('INSERT INTO Users (username, email, password_hash) VALUES (?, ?, ?)',
-        [username, email.trim().toLowerCase(), hash]);
+      if (verificationKey) {
+        await withTransaction(pool, async connection => {
+          const userId = await insertUser(connection, username, address, hash);
+          await issueVerification(connection, verificationKey, userId, address);
+        });
+      } else {
+        await insertUser(pool, username, address, hash);
+      }
     } catch (error) {
-      if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: 'Unable to register with these details' });
+      if (error instanceof RegistrationConflict) return res.status(409).json({ error: 'Unable to register with these details' });
       throw error;
     }
     res.status(201).json({ message: 'Account created. Please log in.' });
+  });
+  function requireVerificationEnabled(req, res, next) {
+    if (!verificationKey) return res.status(503).json({ error: 'Email verification is unavailable' });
+    next();
+  }
+  router.post('/verify-email', requireAuth, requireVerificationEnabled, async (req, res) => {
+    if (!await verifyEmail(pool, req.user.id, req.body?.token)) {
+      return res.status(400).json({ error: 'Invalid or expired verification token' });
+    }
+    res.sendStatus(204);
+  });
+  router.post('/resend-verification', requireAuth, requireVerificationEnabled, async (req, res) => {
+    const result = await resendVerification(pool, verificationKey, req.user.id);
+    if (result.status === 'unavailable') {
+      return res.status(409).json({ error: 'Unable to request email verification' });
+    }
+    if (result.status === 'cooldown') {
+      return res.set('Retry-After', String(result.retryAfter)).status(429).json({ error: 'Too many attempts; try again later' });
+    }
+    res.status(202).end();
   });
   router.post('/login', async (req, res) => {
     const { identifier, password } = req.body || {};

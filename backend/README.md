@@ -14,6 +14,8 @@ See the [root README](../README.md#quick-start) to start the stack.
 | POST | `/api/auth/login` | JSON with `identifier` (username or email) and `password`. Returns the user and a session cookie on success or `401` for invalid credentials. |
 | GET | `/api/auth/me` | Returns the session user or `401` for a missing or expired session. |
 | POST | `/api/auth/logout` | Send `{}`. Destroys the session, clears the cookie, and returns `204`. |
+| POST | `/api/auth/verify-email` | Send `{"token":"..."}` with a session. Returns `204` on success or `400` for an invalid, expired, superseded, or used token. |
+| POST | `/api/auth/resend-verification` | Send `{}` with a session. Returns `202` when queued, `409` for an already verified account, or `429` with `Retry-After` when throttled. |
 | GET | `/api/courses/options` | Returns searchable terms and the departments with active, linked sections. |
 | GET | `/api/courses` | Returns matching sections and pagination. Requires `term` and `subject`. |
 | GET | `/api/watchlist` | Returns `{"sections":[...]}` for the signed-in user. |
@@ -170,6 +172,42 @@ and local Compose use HTTP for the direct checker connection. See the
 [deployment checks](../docs/development/banner-smoke-test.md#deployment-network-and-tls)
 for production.
 
+### Email verification
+
+Email is disabled by default (`EMAIL_ENABLED=false`). Registration still creates
+an unverified account and returns `201`. It queues no verification job. Both
+verification POST endpoints return `503` to authenticated callers while disabled.
+Login, session restoration, and access to the existing authenticated features
+work for both verified and unverified accounts.
+
+To enable verification locally, set `EMAIL_ENABLED=true` and set
+`EMAIL_TOKEN_ENCRYPTION_KEY` to 64 hex characters generated with
+`openssl rand -hex 32`. Enabling verification with a missing or malformed key
+prevents Express from starting. Keep the dedicated key stable across restarts and
+share it with the eventual delivery worker. Apply migration 06 first if the
+local volume predates it. Express only needs the feature flag and encryption key
+for email verification.
+
+Registration saves the unverified account, the SHA-256 digest of a one-hour
+verification token, and a pending outbox job in one transaction. Registration
+still requires a separate login. The verification and resend endpoints use the
+same JSON, session, and CSRF rules as other auth mutations. A successful
+verification atomically marks the user verified, consumes the token, and cancels
+and clears the payload of any pending job for that issuance. Login and `/me`
+return the updated `email_verified` value. Resend uses a one-minute per-account
+cooldown from the latest issuance and a limit of 10 requests per IP per minute.
+It replaces the token, cancels and scrubs superseded pending jobs, and queues a
+replacement in one transaction. An existing unverified account without a token
+can request its first issuance through resend.
+
+The outbox stores the AES-256-GCM envelope for the token. The future worker can
+use `decryptVerificationToken(key, payload, userId, dedupeKey)` from
+`src/verification-token.js`, with the key loaded through `readVerificationKey`.
+The recipient address is recorded in `EmailVerificationTokens`. Match the job's
+deduplication key against `verificationJobKey(token_hash)` and check the current
+user email and token expiry before sending. Verification jobs remain queued
+until a delivery worker is added.
+
 ### Shared email module
 
 The sending process loads `require('./src/email')` and calls `createMailer()`
@@ -275,6 +313,11 @@ need a separate deployment migration. That deployment should back up and
 verify the old schema, apply migration 06, then compare the result with a
 trusted fresh schema before updating the fingerprint. The normal initializer
 continues to reject mismatches.
+
+For a matching schema, the AWS initializer allows `njit_app` to update only
+`Users.email_verified` on `Users`, read and write `EmailVerificationTokens`
+(including consumed-token deletion), and select, insert, and update
+`EmailOutbox`. It still rejects privileges outside the allowlist.
 
 ## Tests
 

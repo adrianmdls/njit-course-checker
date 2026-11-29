@@ -6,15 +6,16 @@ const { join } = require('node:path');
 const APP_USER = 'njit_app';
 const ACCOUNT = "'njit_app'@'%'";
 const GRANTS = {
-  Users: ['SELECT', 'INSERT'],
+  Users: ['SELECT', 'INSERT', 'UPDATE (`email_verified`)'],
   Courses: ['SELECT', 'INSERT', 'UPDATE'],
   Sections: ['SELECT', 'INSERT', 'UPDATE'],
   DepartmentSyncs: ['SELECT', 'INSERT', 'UPDATE'],
   sessions: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
   Watchlists: ['SELECT', 'INSERT', 'DELETE'],
+  EmailVerificationTokens: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+  EmailOutbox: ['SELECT', 'INSERT', 'UPDATE'],
 };
-// Schema-only tables are fingerprinted before any runtime grants are added.
-const SCHEMA_TABLES = new Set([...Object.keys(GRANTS), 'EmailVerificationTokens', 'EmailOutbox']);
+const SCHEMA_TABLES = new Set(Object.keys(GRANTS));
 
 class InitializationError extends Error {}
 
@@ -101,7 +102,7 @@ async function existingGrants(connection, database, verifier) {
 
   const current = {};
   for (const [grant] of grants) {
-    const match = /^GRANT ([A-Z, ]+) ON `([a-z_]+)`\.`([A-Za-z]+)` TO `njit_app`@`%`$/.exec(grant);
+    const match = /^GRANT (.+) ON `([a-z_]+)`\.`([A-Za-z]+)` TO `njit_app`@`%`$/.exec(grant);
     if (!match || match[2] !== database || !Object.hasOwn(GRANTS, match[3])) {
       throw new InitializationError('Unexpected grant or role for njit_app.');
     }
