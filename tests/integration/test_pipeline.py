@@ -16,6 +16,7 @@ import tempfile
 import time
 import unittest
 import uuid
+from urllib.request import urlopen
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -242,6 +243,22 @@ class PipelineTests(unittest.TestCase):
         self.scheduled_batch([(1, 2, 2), (2, 2, 2)], status="CLOSED")
         self.assertTrue(all(row["status"] == "CLOSED" for row in self.snapshot()["Sections"]))
         self.scheduled_batch([(1, 2, 0), (2, 2, 0)], status="CLOSED")
+
+    def test_mailpit_capture_and_smtp_outage(self):
+        self.command("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "45", "mailpit")
+        self.command("run", "--rm", "--no-deps", "-T", "email-test")
+        self.command("stop", "mailpit")
+        self.command("run", "--rm", "--no-deps", "-T", "email-test", "node", "test/email-integration.cjs", "outage")
+
+        self.command("restart", "backend")
+        self.command("up", "-d", "--no-deps", "--wait", "--wait-timeout", "45", "backend")
+        with urlopen(f"http://127.0.0.1:{self.http_port}/api/health", timeout=10) as health:
+            self.assertEqual(health.status, 200)
+            self.assertEqual(json.load(health), {"status": "ok", "database": "connected"})
+        self.assertEqual(self.probe("options")["status"], 200)  # Register, log in, and use the session.
+        self.assertEqual(self.probe("submit", subject="CS", term="202710", section_count=1),
+                         {"courses": 1, "sections": 1, "status_changes": 0})
+        self.assertEqual(self.sql("SELECT crn FROM Sections"), [{"crn": "12000"}])
 
     def test_invalid_credentials_reject_get_and_post_without_writes(self):
         self.seed_watchlists()
@@ -677,7 +694,8 @@ class PipelineTests(unittest.TestCase):
         result = subprocess.run(["docker", "compose", "--env-file", os.devnull, "-f", str(ROOT / "compose.yaml"),
                                  "config", "--format", "json"], env=env, check=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
-        services = json.loads(result.stdout)["services"]
+        config = json.loads(result.stdout)
+        services = config["services"]
         checker = services["checker"]
         backend_env = services["backend"]["environment"]
         self.assertFalse(any(key.startswith("DB_") for key in checker["environment"]))
@@ -687,6 +705,13 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(backend_env["SEARCH_TERMS"], checker["environment"]["CHECKER_TERMS"])
         self.assertEqual(checker["depends_on"]["backend"]["condition"], "service_healthy")
         self.assertNotIn("db", checker["depends_on"])
+        mailpit = services["mailpit"]
+        self.assertTrue(config["networks"]["email"]["internal"])
+        self.assertEqual(set(mailpit["networks"]), {"email", "mailpit-ui"})
+        self.assertEqual([(port["host_ip"], port["published"], port["target"]) for port in mailpit["ports"]],
+                         [("127.0.0.1", "8025", 8025)])
+        self.assertFalse(mailpit.get("environment"))
+        self.assertFalse(any(key.startswith(("EMAIL_", "SMTP_")) for key in backend_env))
         integration = json.loads(self.command("config", "--format", "json"))["services"]
         for service in (*services.values(), *integration.values()):
             self.assertNotIn("CHECKER_MONITORING_TARGETS", service.get("environment", {}))

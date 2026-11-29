@@ -199,6 +199,45 @@ in the sending process's environment.
   `retryable` boolean. The future worker can use these fields to decide how to
   handle failed jobs and can keep the same interface if delivery moves to SES.
 
+#### Send a local test email
+
+From the repository root with the local Compose environment configured, start
+Mailpit and open the inbox at [http://127.0.0.1:8025](http://127.0.0.1:8025).
+The web UI is bound to loopback. SMTP is available at `mailpit:1025` on the
+private `email` network, with relay and forwarding disabled. The example below
+enables email only for a disposable sending container on that network.
+
+```sh
+docker compose up -d --wait mailpit
+docker compose build backend
+project=$(docker inspect --format '{{ index .Config.Labels "com.docker.compose.project" }}' \
+  "$(docker compose ps -q mailpit)")
+docker run --rm -i --network "${project}_email" \
+  -e APP_ENV=development -e EMAIL_ENABLED=true \
+  -e EMAIL_FROM=course-checker@example.invalid \
+  -e SMTP_HOST=mailpit -e SMTP_PORT=1025 -e SMTP_TLS_MODE=none \
+  "${project}-backend" node <<'NODE'
+const mailer = require('./src/email')();
+(async () => {
+  console.log(await mailer.verify());
+  console.log(await mailer.send({
+    to: 'student@example.invalid',
+    subject: 'Local Mailpit test',
+    text: 'Synthetic course checker email.',
+  }));
+})().catch(error => {
+  console.error(error.code || error.message);
+  process.exitCode = 1;
+});
+NODE
+```
+
+To run the isolated Mailpit integration test from the repository root:
+
+```sh
+python3 -B tests/integration/test_pipeline.py PipelineTests.test_mailpit_capture_and_smtp_outage
+```
+
 ## Database and migrations
 
 MariaDB initializes a fresh volume from [01-schema.sql](../database/init/01-schema.sql).

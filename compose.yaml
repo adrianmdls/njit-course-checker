@@ -61,6 +61,12 @@ services:
     volumes:
       - ./data:/app/data
 
+  mailpit:
+    image: axllent/mailpit:v1.34.0
+    networks: [email, mailpit-ui]
+    ports:
+      - "127.0.0.1:8025:8025"
+
   db:
     image: mariadb:lts
     container_name: njit-db
@@ -86,6 +92,12 @@ services:
       timeout: 5s
       retries: 5
       start_period: 30s
+
+networks:
+  email:
+    internal: true
+  # A dedicated bridge provides host access to the inbox without joining the app network.
+  mailpit-ui: {}
 
 volumes:
   mariadb_data:
