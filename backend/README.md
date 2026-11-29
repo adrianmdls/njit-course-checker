@@ -170,6 +170,35 @@ and local Compose use HTTP for the direct checker connection. See the
 [deployment checks](../docs/development/banner-smoke-test.md#deployment-network-and-tls)
 for production.
 
+### Shared email module
+
+The sending process loads `require('./src/email')` and calls `createMailer()`
+once at startup to validate its environment and create a reusable non-pooled
+transport. It can pass an environment object to `createMailer(env)` for tests
+or explicit configuration. Express starts without loading the mailer, and
+constructing a mailer opens no connection. Keep SMTP settings and credentials
+in the sending process's environment.
+
+| Variable | Purpose |
+|---|---|
+| `EMAIL_ENABLED` | `true` enables SMTP. Omit it or use `false` to disable SMTP and skip validation of the other email settings. |
+| `EMAIL_FROM` | Required fixed sender. Use a single bare ASCII mailbox such as `alerts@example.invalid`. |
+| `SMTP_HOST` | Required server hostname. TLS modes require a DNS hostname for certificate verification. |
+| `SMTP_PORT` | Required integer from 1 through 65535. |
+| `SMTP_TLS_MODE` | Required. `starttls` requires an upgrade, `implicit` starts with TLS, and `none` allows unauthenticated plaintext only with `APP_ENV=development`. |
+| `SMTP_USER`, `SMTP_PASSWORD` | Provide both for authenticated SMTP over TLS, or omit both for unauthenticated SMTP. |
+
+- `send({ to, subject, text, html? })` accepts one bare ASCII recipient, a
+  single-line subject, a plain-text string, and an optional HTML string. It
+  resolves to `{ status: 'accepted' }` after SMTP accepts the message for
+  delivery. SMTP acceptance can still be followed by a bounce or filtering.
+- `verify()` explicitly tests connectivity and any configured authentication.
+  It resolves to `{ status: 'verified' }` without sending a message.
+- Both methods resolve to `{ status: 'disabled' }` when email is disabled and
+  reject on failure with a sanitized `Error` containing a `code` and a
+  `retryable` boolean. The future worker can use these fields to decide how to
+  handle failed jobs and can keep the same interface if delivery moves to SES.
+
 ## Database and migrations
 
 MariaDB initializes a fresh volume from [01-schema.sql](../database/init/01-schema.sql).
