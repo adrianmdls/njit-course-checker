@@ -5,9 +5,12 @@ per-user watchlists. Search reads `/api/courses`; Add and Remove use
 `/api/watchlist`, and the dashboard reloads stored watches on mount/tab changes.
 Section IDs distinguish matching CRNs in different terms. Loading, retryable
 errors and pending controls prevent duplicate clicks. Status comes from the
-stored section, including Closed/Cancelled/unknown states. The Watchlist shows a
-disabled email notification control. See the [root guide](../README.md) for
-Compose setup and [backend guide](../backend/README.md) for the API contract.
+stored section, including Closed/Cancelled/unknown states. Notify saves one
+preference per watch for both section openings and closings. The control shows
+the last saved preference while an update is pending and after a failed request.
+A verified email address is required to receive notifications. See the [root
+guide](../README.md) for Compose setup and [backend guide](../backend/README.md)
+for the API contract.
 
 Search requires a term and an explicitly selected department. In Compose,
 `/api/courses/options` lists the configured terms and any departments with

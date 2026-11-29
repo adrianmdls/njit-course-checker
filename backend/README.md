@@ -18,8 +18,9 @@ See the [root README](../README.md#quick-start) to start the stack.
 | POST | `/api/auth/resend-verification` | Send `{}` with a session. Returns `202` when queued, `409` for an already verified account, or `429` with `Retry-After` when throttled. |
 | GET | `/api/courses/options` | Returns searchable terms and the departments with active, linked sections. |
 | GET | `/api/courses` | Returns matching sections and pagination. Requires `term` and `subject`. |
-| GET | `/api/watchlist` | Returns `{"sections":[...]}` for the signed-in user. |
+| GET | `/api/watchlist` | Returns `{"sections":[...]}` for the signed-in user. Each row includes boolean `notifications_enabled`. |
 | POST | `/api/watchlist` | Send `{"section_id":123}`. Returns `201`, `409` for a duplicate, or `404` if the section is missing. |
+| PATCH | `/api/watchlist/:sectionId` | Send only `{"notifications_enabled":true}` or `{"notifications_enabled":false}`. Returns `200` with `section_id` and the saved boolean, `400` for invalid input, or `404` if the user has no such watch. |
 | DELETE | `/api/watchlist/:sectionId` | Send `{}`. Returns `204` on removal or `404` if the user has no such watch. |
 | GET | `/api/internal/sync/targets` | Returns distinct watched department/term pairs. |
 | POST | `/api/internal/sync/department` | Accepts a department snapshot and returns counts for courses, sections, and status changes. |
@@ -47,10 +48,12 @@ watchlist JSON to 1 KiB. Production requires HTTPS through the trusted proxy.
 Auth, search, watchlist, and internal sync responses use `Cache-Control: no-store`.
 
 Watchlist writes use the authenticated user's ID and a positive section ID up
-to 4294967295. POST takes a JSON integer and DELETE takes a decimal path ID.
+to 4294967295. POST takes a JSON integer. PATCH and DELETE take a decimal path ID.
 Watchlist routes reject query parameters. The database enforces one watch per
 user and section. Existing watches on inactive or unlinked sections stay visible.
-Deleting a watch only affects the signed-in user's list.
+Notifications default to off for new watches. Both verified and unverified users
+can save a preference for openings and closings. The checker prioritizes every
+watched department and term regardless of the email preference.
 
 ## Course search
 
@@ -137,6 +140,10 @@ The response counts status changes on previously active sections. New or
 reactivated sections establish a baseline. The response fields are `courses`,
 `sections`, and `status_changes`. See [section activity](../docs/development/section-activity.md).
 
+New sections start at status revision `0`. The revision advances once for an
+explicit status change or reactivation, including transitions involving
+`CANCELLED`. An unchanged active observation or omission keeps its revision.
+
 ## Configuration
 
 The defaults below apply in Compose unless marked otherwise.
@@ -207,6 +214,43 @@ The recipient address is recorded in `EmailVerificationTokens`. Match the job's
 deduplication key against `verificationJobKey(token_hash)` and check the current
 user email and token expiry before sending. Verification jobs remain queued
 until a delivery worker is added.
+
+### Course notifications
+
+With `EMAIL_ENABLED=true`, department sync queues one pending
+`course_availability` job per opted-in watch with a verified email address when
+a previously active section changes from `CLOSED` to `OPEN` or `OPEN` to
+`CLOSED`. First observations, unchanged or omitted sections, reactivations, and
+transitions involving `CANCELLED` create no jobs. Status updates, revisions, and
+queue inserts commit together. Jobs become
+available immediately and expire after one hour, using MariaDB's UTC clock.
+
+The payload contains exactly these fields.
+
+| Field | Value |
+|---|---|
+| `watchlist_id` | Numeric ID of the watchlist entry. |
+| `section_id` | Numeric ID of the section. |
+| `status_revision` | Base-10 string for the unsigned section revision. |
+| `status` | New section status, `OPEN` or `CLOSED`. |
+| `recipient_email_sha256` | Lowercase hex SHA-256 of the stored email address as UTF-8. |
+
+The deduplication key is the binary SHA-256 of the UTF-8 prefix
+`course_availability:v1`, one NUL byte, and the decimal
+`<section_id>:<status_revision>:<watchlist_id>` tuple. The outbox unique key
+preserves one job per watch and revision, including when a job is terminal.
+
+Opting out or deleting a watch cancels its pending course notification jobs,
+clears their payloads, and records `finished_at` and `notifications_disabled`
+or `watch_deleted` in `last_error_code`. This commits with the watch change.
+Sync holds a shared watch lock until its jobs commit. If opt-out or deletion
+commits first, sync skips that watch. If sync commits first, the watch mutation
+cancels the new jobs. Re-enabling only affects future transitions. Accepted jobs
+and jobs for other watches or verification retain their existing state.
+
+The future worker should recheck the pending job, watch ownership and preference,
+the user's verification status, and the recipient fingerprint just before
+sending. An SMTP send already in flight can still complete after an opt-out.
 
 ### Shared email module
 
@@ -315,7 +359,8 @@ trusted fresh schema before updating the fingerprint. The normal initializer
 continues to reject mismatches.
 
 For a matching schema, the AWS initializer allows `njit_app` to update only
-`Users.email_verified` on `Users`, read and write `EmailVerificationTokens`
+`Users.email_verified` and `Watchlists.notifications_enabled` on their respective
+tables, read and write `EmailVerificationTokens`
 (including consumed-token deletion), and select, insert, and update
 `EmailOutbox`. It still rejects privileges outside the allowlist.
 

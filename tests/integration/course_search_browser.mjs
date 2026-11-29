@@ -326,9 +326,24 @@ try {
   const watchRow = await evaluate(`[...document.querySelector('tbody tr').children].map(cell=>cell.textContent.trim())`)
   assert.deepEqual(watchRow.slice(0,4), ['12000','CS 100','Spring 2027','000'])
   assert.equal(watchRow[6], 'Open')
-  assert.ok(await evaluate(`document.querySelector('button[aria-label="Email notifications coming soon"]').disabled`))
-  await evaluate(`document.querySelector('[role=group][aria-label="Email notifications coming soon"]').focus()`)
-  assert.ok(await evaluate(`(()=>{const wrapper=document.activeElement;return wrapper.getAttribute('role')==='group' && document.getElementById(wrapper.getAttribute('aria-describedby')).textContent.includes('not yet available')})()`))
+  const notify = `document.querySelector('button[aria-pressed][aria-describedby="notify-help"]')`
+  const preferencePath = `/api/watchlist/${unfiltered.sections[0].id}`
+  assert.ok(await evaluate(`!${notify}.disabled && ${notify}.getAttribute('aria-pressed')==='false'`))
+  assert.ok(await evaluate(`document.getElementById('notify-help').textContent.includes('verified email address')`))
+  await send('Network.setBlockedURLs', { urls: [`${origin}${preferencePath}`] })
+  await evaluate(`${notify}.click()`)
+  await waitFor(`document.body.textContent.includes('Unable to save your notification preference')`)
+  assert.ok(await evaluate(`!${notify}.disabled && ${notify}.getAttribute('aria-pressed')==='false'`))
+  await send('Network.setBlockedURLs', { urls: [] })
+  await evaluate(`${notify}.click()`)
+  await waitFor(`${notify}?.getAttribute('aria-pressed')==='true'`)
+  assert.equal(watchlistRequests.at(-1).method, 'PATCH')
+  assert.equal(new URL(watchlistRequests.at(-1).url).pathname, preferencePath)
+  await send('Page.reload')
+  await waitFor(`${notify}?.getAttribute('aria-pressed')==='true' && !${notify}.disabled`)
+  await evaluate(`${notify}.click()`)
+  await waitFor(`${notify}?.getAttribute('aria-pressed')==='false'`)
+  console.log('PASS Watchlist Notify persists across reload and preserves state after a failed request')
 
   assert.deepEqual(await evaluate(`[...document.querySelectorAll('thead th')].map(node=>node.textContent.trim())`),
     ['CRN','Course','Term','Section','Capacity','Enrolled','Status','Last Checked','Notify','Remove'])

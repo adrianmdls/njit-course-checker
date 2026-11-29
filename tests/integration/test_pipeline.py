@@ -697,6 +697,8 @@ class PipelineTests(unittest.TestCase):
         env = dict(os.environ, DB_PASSWORD="fixture-only-db", DB_ROOT_PASSWORD="fixture-only-root",
                    SESSION_SECRET="fixture-only-session-secret-0123456789", CHECKER_API_TOKEN="fixture-only-token",
                    CHECKER_API_URL="http://backend:3000", CHECKER_TERMS='["202710"]')
+        env.pop("EMAIL_ENABLED", None)
+        env.pop("EMAIL_TOKEN_ENCRYPTION_KEY", None)
         result = subprocess.run(["docker", "compose", "--env-file", os.devnull, "-f", str(ROOT / "compose.yaml"),
                                  "config", "--format", "json"], env=env, check=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
@@ -717,7 +719,9 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual([(port["host_ip"], port["published"], port["target"]) for port in mailpit["ports"]],
                          [("127.0.0.1", "8025", 8025)])
         self.assertFalse(mailpit.get("environment"))
-        self.assertFalse(any(key.startswith(("EMAIL_", "SMTP_")) for key in backend_env))
+        self.assertEqual({key: value for key, value in backend_env.items() if key.startswith("EMAIL_")},
+                         {"EMAIL_ENABLED": "false", "EMAIL_TOKEN_ENCRYPTION_KEY": ""})
+        self.assertFalse(any(key.startswith("SMTP_") for key in backend_env))
         integration = json.loads(self.command("config", "--format", "json"))["services"]
         for service in (*services.values(), *integration.values()):
             self.assertNotIn("CHECKER_MONITORING_TARGETS", service.get("environment", {}))

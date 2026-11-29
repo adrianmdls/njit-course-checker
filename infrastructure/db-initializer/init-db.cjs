@@ -11,7 +11,7 @@ const GRANTS = {
   Sections: ['SELECT', 'INSERT', 'UPDATE'],
   DepartmentSyncs: ['SELECT', 'INSERT', 'UPDATE'],
   sessions: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
-  Watchlists: ['SELECT', 'INSERT', 'DELETE'],
+  Watchlists: ['SELECT', 'INSERT', 'DELETE', 'UPDATE (`notifications_enabled`)'],
   EmailVerificationTokens: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
   EmailOutbox: ['SELECT', 'INSERT', 'UPDATE'],
 };

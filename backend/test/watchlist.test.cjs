@@ -14,6 +14,7 @@ const token = 'watchlist-checker-test-token';
 const user = { id: 1, username: 'watcher', email: 'watcher@example.invalid', email_verified: 0 };
 const signedCookie = id => `njit.sid=${encodeURIComponent(`s:${id}.${createHmac('sha256', secret).update(id).digest('base64').replace(/=+$/, '')}`)}`;
 const validCookie = signedCookie('valid-session');
+const preference = { notifications_enabled: true };
 
 // Exercise the real session and user middleware; fake only the SQL responses.
 function fakePool(execute = async () => { throw new Error('Watchlist SQL must not run'); }) {
@@ -30,6 +31,15 @@ function fakePool(execute = async () => { throw new Error('Watchlist SQL must no
       return [[]];
     },
     execute: (sql, values) => sql.includes('FROM Users') ? Promise.resolve([values[0] === 1 ? [user] : []]) : execute(sql, values),
+    async getConnection() {
+      return {
+        async execute(sql, values) {
+          if (sql.startsWith('SET TRANSACTION')) return [];
+          return execute(sql, values);
+        },
+        async beginTransaction() {}, async commit() {}, async rollback() {}, release() {},
+      };
+    },
   };
 }
 
@@ -72,7 +82,8 @@ test('watchlists require a real current session for every method', async () => {
   const api = await serve(fakePool());
   try {
     for (const cookie of ['', 'njit.sid=invalid', signedCookie('missing'), signedCookie('expired-session'), signedCookie('deleted-user')]) {
-      for (const [method, path, body] of [['GET', '/api/watchlist'], ['POST', '/api/watchlist', { section_id: 11 }], ['DELETE', '/api/watchlist/11', {}]]) {
+      for (const [method, path, body] of [['GET', '/api/watchlist'], ['POST', '/api/watchlist', { section_id: 11 }],
+        ['PATCH', '/api/watchlist/11', preference], ['DELETE', '/api/watchlist/11', {}]]) {
         const response = await api.request(method, path, body, cookie, { Authorization: `Bearer ${token}` });
         assert.equal(response.status, 401, `${method} ${cookie}`);
         assert.equal(response.headers.get('cache-control'), 'no-store');
@@ -84,9 +95,9 @@ test('watchlists require a real current session for every method', async () => {
 test('watchlist mutations retain the auth API origin/header/JSON protections', async () => {
   const api = await serve(fakePool());
   try {
-    for (const method of ['POST', 'DELETE']) {
+    for (const method of ['POST', 'PATCH', 'DELETE']) {
       const path = method === 'POST' ? '/api/watchlist' : '/api/watchlist/11';
-      const body = method === 'POST' ? { section_id: 11 } : {};
+      const body = method === 'POST' ? { section_id: 11 } : method === 'PATCH' ? preference : {};
       for (const headers of [{ Origin: '' }, { Origin: 'https://attacker.invalid' }, { 'X-Requested-With': '' }]) {
         assert.equal((await api.request(method, path, body, validCookie, headers)).status, 403);
       }
@@ -110,11 +121,17 @@ test('watchlist ID validation rejects user IDs, invalid bodies and query paramet
     }
     for (const id of ['0', '-1', '1.5', '01', '4294967296', 'abc', '1%20OR%201=1']) {
       assert.equal((await api.request('DELETE', `/api/watchlist/${id}`, {})).status, 400, id);
+      assert.equal((await api.request('PATCH', `/api/watchlist/${id}`, preference)).status, 400, id);
+    }
+    for (const body of [null, {}, [], 'true', { notifications_enabled: 'false' }, { notifications_enabled: 1 },
+      { notifications_enabled: 0 }, { notifications_enabled: null }, { ...preference, user_id: 2 }]) {
+      assert.equal((await api.request('PATCH', '/api/watchlist/11', body)).status, 400, JSON.stringify(body));
     }
     assert.equal((await api.request('DELETE', '/api/watchlist/11', { user_id: 2 })).status, 400);
     for (const query of ['?user_id=2', '?section_id=11&section_id=12']) {
       assert.equal((await api.request('GET', `/api/watchlist${query}`)).status, 400);
       assert.equal((await api.request('POST', `/api/watchlist${query}`, { section_id: 11 })).status, 400);
+      assert.equal((await api.request('PATCH', `/api/watchlist/11${query}`, preference)).status, 400);
       assert.equal((await api.request('DELETE', `/api/watchlist/11${query}`, {})).status, 400);
     }
   } finally { await api.close(); }
@@ -124,34 +141,45 @@ test('parameterized watchlist SQL binds the session owner and preserves stored s
   const calls = [];
   const api = await serve(fakePool(async (sql, values) => {
     calls.push({ sql, values });
+    if (sql.startsWith('SELECT id FROM Watchlists')) return [[{ id: 27 }]];
     if (sql.startsWith('SELECT')) return [[{ section_id: 11, course: 'CS 100', title: 'Intro', subject: 'CS',
-      term: '202710', crn: '01234', section: 'H01', max: null, now: null, status: 'CLOSED', is_active: 0, checked_epoch: null }]];
+      term: '202710', crn: '01234', section: 'H01', max: null, now: null, status: 'CLOSED', is_active: 0,
+      notifications_enabled: 1, checked_epoch: null }]];
     return [{ affectedRows: 1 }];
   }));
   try {
     const response = await api.request();
     assert.equal(response.status, 200);
     assert.deepEqual((await response.json()).sections[0], { section_id: 11, course: 'CS 100', title: 'Intro', subject: 'CS',
-      term: '202710', crn: '01234', section: 'H01', max: null, now: null, status: 'CLOSED', is_active: false, last_checked_at: null });
+      term: '202710', crn: '01234', section: 'H01', max: null, now: null, status: 'CLOSED', is_active: false,
+      notifications_enabled: true, last_checked_at: null });
     assert.match(calls[0].sql, /WHERE w.user_id = \?/);
     assert.deepEqual(calls[0].values, [1]);
     assert.equal((await api.request('POST', '/api/watchlist', { section_id: 11 })).status, 201);
     assert.match(calls[1].sql, /SELECT \?, id FROM Sections WHERE id = \?/);
     assert.deepEqual(calls[1].values, [1, 11]);
-    assert.equal((await api.request('DELETE', '/api/watchlist/11', {})).status, 204);
-    assert.match(calls[2].sql, /WHERE user_id = \? AND section_id = \?/);
+    const updated = await api.request('PATCH', '/api/watchlist/11', preference);
+    assert.equal(updated.status, 200);
+    assert.deepEqual(await updated.json(), { section_id: 11, ...preference });
+    assert.match(calls[2].sql, /WHERE user_id = \? AND section_id = \? FOR UPDATE/);
     assert.deepEqual(calls[2].values, [1, 11]);
+    assert.deepEqual(calls[3].values, [true, 27]);
+    assert.equal((await api.request('DELETE', '/api/watchlist/11', {})).status, 204);
+    assert.deepEqual(calls[4].values, [1, 11]);
+    assert.deepEqual(calls[5].values, [27]);
+    assert.deepEqual(calls[6].values, ['watch_deleted', 1, 27]);
   } finally { await api.close(); }
 });
 
 test('missing sections, duplicates, foreign-key races and database failures have safe responses', async () => {
   let outcome = 'missing';
-  const api = await serve(fakePool(async () => {
-    if (outcome === 'missing') return [{ affectedRows: 0 }];
+  const api = await serve(fakePool(async sql => {
+    if (outcome === 'missing') return sql.startsWith('SELECT') ? [[]] : [{ affectedRows: 0 }];
     throw Object.assign(new Error('private SQL/password details'), { code: outcome });
   }));
   try {
     assert.equal((await api.request('POST', '/api/watchlist', { section_id: 11 })).status, 404);
+    assert.equal((await api.request('PATCH', '/api/watchlist/11', preference)).status, 404);
     assert.equal((await api.request('DELETE', '/api/watchlist/11', {})).status, 404);
     for (const [code, status] of [['ER_DUP_ENTRY', 409], ['ER_NO_REFERENCED_ROW_2', 404], ['ECONNREFUSED', 503]]) {
       outcome = code;
@@ -161,6 +189,7 @@ test('missing sections, duplicates, foreign-key races and database failures have
     }
     outcome = 'ECONNREFUSED';
     assert.equal((await api.request()).status, 503);
+    assert.equal((await api.request('PATCH', '/api/watchlist/11', preference)).status, 503);
     assert.equal((await api.request('DELETE', '/api/watchlist/11', {})).status, 503);
   } finally { await api.close(); }
 });
@@ -213,8 +242,15 @@ test('MariaDB watchlists persist across app restarts, isolate users and promote/
       assert.equal((await add(alice, 13)).status, 201);
       assert.equal((await add(alice, 14)).status, 201);
       assert.equal((await add(bob, 11)).status, 201);
+      assert.ok((await list(alice)).every(row => row.notifications_enabled === false));
+      const patch = (cookie, id, body) => api.request('PATCH', `/api/watchlist/${id}`, body, cookie);
+      assert.equal((await patch(bob, 13, preference)).status, 404);
+      assert.equal((await patch(alice, 11, preference)).status, 200, 'an unverified account can opt in');
+      assert.equal((await patch(alice, 11, preference)).status, 200, 'saving the same preference is idempotent');
       const watched = await list(alice);
       assert.equal(watched.length, 4);
+      assert.equal(watched.find(row => row.section_id === 11).notifications_enabled, true);
+      assert.equal((await list(bob))[0].notifications_enabled, false);
       assert.equal(watched.filter(row => row.crn === '01234').length, 2, 'same CRN in different terms is distinct');
       assert.equal(watched.find(row => row.section_id === 11).status, 'CLOSED', 'stored status overrides available seats');
       assert.equal(watched.find(row => row.section_id === 14).course, 'IT', 'legacy unlinked watch remains visible');
@@ -227,6 +263,8 @@ test('MariaDB watchlists persist across app restarts, isolate users and promote/
       api = await serve(pool);
       assert.deepEqual(await list(alice), watched, 'the same session and watches survive a new app instance');
       assert.deepEqual((await pool.query('SELECT * FROM Watchlists ORDER BY id'))[0], storedWatches);
+      assert.equal((await patch(alice, 11, { notifications_enabled: false })).status, 200);
+      assert.equal((await list(alice)).find(row => row.section_id === 11).notifications_enabled, false);
       assert.equal((await remove(bob, 13)).status, 404, 'cannot delete another user\'s watch');
       assert.equal((await api.request('POST', '/api/watchlist', { section_id: 13, user_id: 1 }, bob)).status, 400);
       assert.equal((await list(alice)).length, 4);

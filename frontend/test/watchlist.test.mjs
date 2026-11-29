@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { componentHarness, reply } from './component-harness.mjs'
+import { componentHarness, deferred, reply } from './component-harness.mjs'
+
+const notifyButton = host => host.find(node => node.type === 'button' && node.props['aria-label']?.startsWith('Email notifications for'))
 
 test('inactive watched sections show Unavailable, last seen, and remain removable', async () => {
   const seen = '2026-11-17T12:00:00.000Z'
@@ -31,15 +33,12 @@ test('inactive watched sections show Unavailable, last seen, and remain removabl
   for (const index of [6,7,8,9]) assert.match(cells[index].props.className,/text-center/)
   for (const label of ['Status','Last Checked','Notify','Remove']) assert.match(host.find(node=>node.type==='th' && node.props.children.includes(label)).props.className,/text-center/)
   assert.match(remove.props.className,/mx-auto/)
-  const notify=host.find(node=>node.type==='button' && node.props['aria-label']==='Email notifications coming soon')
-  assert.equal(notify.props.disabled,true)
-  assert.equal(notify.props.onClick,undefined)
+  const notify = notifyButton(host)
+  assert.equal(notify.props.disabled, false)
+  assert.equal(notify.props['aria-pressed'], false)
   const help=host.find(node=>node.props.id===notify.props['aria-describedby'])
-  assert.ok(help.props.children.join('').includes('not yet available'))
-  const wrapper=host.find(node=>node.props.role==='group' && node.props['aria-label']==='Email notifications coming soon')
-  assert.equal(wrapper.props.tabIndex,0)
-  assert.ok(wrapper.props.title)
-  assert.equal(requests.length,1, 'placeholder adds no API calls')
+  assert.match(help.props.children.join(''), /openings and closings.*verified email address/)
+  assert.equal(requests.length, 1)
   assert.ok(host.find(node=>node.type==='colgroup'))
   assert.match(remove.props.title, /Remove CS 100/)
   assert.match(remove.props.className, /focus-visible:outline/)
@@ -49,6 +48,67 @@ test('inactive watched sections show Unavailable, last seen, and remain removabl
   assert.equal(requests.at(-1).url, '/api/watchlist/42')
   assert.equal(requests.at(-1).options.method, 'DELETE')
   assert.ok(host.find(node => node.type === 'p' && node.props.children.includes('Your watchlist is empty.')))
+  host.unmount()
+})
+
+test('Notify saves both boolean states, prevents duplicate clicks, and preserves state on failure', async () => {
+  const section = { section_id: 42, course: 'CS 100', term: '202710', section: '001', notifications_enabled: false }
+  const updates = []
+  let authRefreshes = 0
+  const harness = await componentHarness((url, options) => {
+    if (options.method !== 'PATCH') return Promise.resolve(reply(200, { sections: [section] }))
+    const response = deferred()
+    updates.push({ url, options, response })
+    return response.promise
+  }, { user: { email_verified: false }, refresh() { authRefreshes++ } })
+  const host = await harness.mount('../src/pages/Dashboard.jsx', 'default')
+  await host.flush()
+
+  const toggle = () => notifyButton(host)
+  const saved = enabled => reply(200, { section_id: 42, notifications_enabled: enabled })
+  const initial = toggle()
+  const enabling = initial.props.onClick()
+  await initial.props.onClick()
+  await host.flush()
+  assert.equal(updates.length, 1)
+  const [{ url, options }] = updates
+  assert.equal(url, '/api/watchlist/42')
+  assert.equal(options.credentials, 'same-origin')
+  assert.equal(options.headers['X-Requested-With'], 'NJIT-Course-Checker')
+  assert.equal(options.headers['Content-Type'], 'application/json')
+  assert.deepEqual(JSON.parse(options.body), { notifications_enabled: true })
+  assert.equal(toggle().props['aria-busy'], true)
+  assert.equal(toggle().props.disabled, true)
+  assert.equal(toggle().props['aria-pressed'], false)
+  updates[0].response.resolve(saved(true))
+  await enabling
+  await host.flush()
+  assert.equal(toggle().props['aria-pressed'], true)
+  assert.equal(toggle().props['aria-busy'], false)
+
+  for (const fail of [response => response.resolve(reply(503)), response => response.reject(new Error('Network error'))]) {
+    const disabling = toggle().props.onClick()
+    assert.deepEqual(JSON.parse(updates.at(-1).options.body), { notifications_enabled: false })
+    fail(updates.at(-1).response)
+    await disabling
+    await host.flush()
+    assert.equal(toggle().props['aria-pressed'], true)
+    assert.equal(toggle().props.disabled, false)
+    assert.match(host.find(node => node.props.role === 'alert').props.children.join(''), /Unable to save your notification preference/)
+  }
+  const disabling = toggle().props.onClick()
+  updates.at(-1).response.resolve(saved(false))
+  await disabling
+  await host.flush()
+  assert.equal(toggle().props['aria-pressed'], false)
+  assert.throws(() => host.find(node => node.props.role === 'alert'), /Element not found/)
+
+  const expired = toggle().props.onClick()
+  updates.at(-1).response.resolve(reply(401))
+  await expired
+  await host.flush()
+  assert.equal(authRefreshes, 1)
+  assert.equal(toggle().props['aria-pressed'], false)
   host.unmount()
 })
 

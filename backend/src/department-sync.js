@@ -1,5 +1,6 @@
 const express = require('express');
 const { createHash, timingSafeEqual } = require('node:crypto');
+const { enqueueCourseNotifications } = require('./course-notifications');
 
 function fail(status, message) {
   return Object.assign(new Error(message), { status });
@@ -55,7 +56,7 @@ function validate(body) {
   return { subject, term, courses, sections: [...unique.values()] };
 }
 
-async function synchronize(pool, snapshot) {
+async function synchronize(pool, snapshot, emailEnabled) {
   const { subject, term, courses, sections } = snapshot;
   // Serialize writes for this department/term across backend instances.
   const lockName = `njit:sync:${subject}:${term}`;
@@ -67,6 +68,8 @@ async function synchronize(pool, snapshot) {
       'SELECT GET_LOCK(?, 0) AS acquired', [lockName]);
     if (lock.acquired !== 1) throw fail(lock.acquired === 0 ? 409 : 503, 'Department synchronization unavailable; retry later');
     locked = true;
+    // The watch lock must see opt-outs that committed after the snapshot write began.
+    if (emailEnabled) await connection.execute('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
     await connection.beginTransaction();
     let statusChanges = 0;
     const courseIds = new Map();
@@ -78,18 +81,31 @@ async function synchronize(pool, snapshot) {
     }
     for (const section of sections) {
       const [[existing]] = await connection.execute(
-        'SELECT subject, status, is_active FROM Sections WHERE term = ? AND crn = ? FOR UPDATE', [term, section.crn]);
+        `SELECT id, subject, status, is_active, CAST(status_revision AS CHAR) AS status_revision
+        FROM Sections WHERE term = ? AND crn = ? FOR UPDATE`, [term, section.crn]);
       if (existing && existing.subject !== subject) throw fail(409, 'CRN belongs to another subject');
-      // A returning section establishes a new baseline, not an availability transition.
-      if (existing && Number(existing.is_active) === 1 && existing.status !== section.status) statusChanges++;
+      const wasActive = Number(existing?.is_active) === 1;
+      const statusChanged = existing && existing.status !== section.status;
+      const advanceRevision = existing && (!wasActive || statusChanged) ? 1 : 0;
+      if (wasActive && statusChanged) statusChanges++;
       await connection.execute(`INSERT INTO Sections
         (subject, term, crn, section_number, capacity, enrolled, status, course_id, last_checked_at, is_active)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP, TRUE)
         ON DUPLICATE KEY UPDATE section_number = VALUES(section_number), capacity = VALUES(capacity),
           enrolled = VALUES(enrolled), status = VALUES(status), course_id = VALUES(course_id),
-          last_checked_at = CURRENT_TIMESTAMP, is_active = TRUE`,
+          last_checked_at = CURRENT_TIMESTAMP, is_active = TRUE, status_revision = status_revision + CAST(? AS UNSIGNED)`,
       [subject, term, section.crn, section.section_number, section.capacity, section.enrolled,
-        section.status, courseIds.get(section.courseNumber)]);
+        section.status, courseIds.get(section.courseNumber), advanceRevision]);
+      if (emailEnabled && !existing) {
+        // At READ COMMITTED another department can insert an absent CRN before our upsert.
+        const [[owner]] = await connection.execute('SELECT subject FROM Sections WHERE term = ? AND crn = ?', [term, section.crn]);
+        if (owner.subject !== subject) throw fail(409, 'CRN belongs to another subject');
+      }
+      if (emailEnabled && wasActive && statusChanged && [existing.status, section.status].every(
+        status => status === 'OPEN' || status === 'CLOSED')) {
+        const revision = (BigInt(existing.status_revision) + 1n).toString();
+        await enqueueCourseNotifications(connection, existing.id, revision, section.status);
+      }
     }
     // Structural validation cannot prove Banner returned every section. Preserve
     // omitted rows exactly; only explicit observations update/reactivate sections.
@@ -115,7 +131,8 @@ async function synchronize(pool, snapshot) {
   }
 }
 
-module.exports = function createDepartmentSync(pool, token = process.env.CHECKER_API_TOKEN) {
+module.exports = function createDepartmentSync(pool, token = process.env.CHECKER_API_TOKEN,
+  emailEnabled = process.env.EMAIL_ENABLED === 'true') {
   const router = express.Router();
   const digest = value => createHash('sha256').update(value).digest();
   const expected = token ? digest(token) : null;
@@ -148,7 +165,7 @@ module.exports = function createDepartmentSync(pool, token = process.env.CHECKER
     next();
   }, express.json({ limit: '5mb' }), async (req, res, next) => {
     try {
-      res.json(await synchronize(pool, validate(req.body)));
+      res.json(await synchronize(pool, validate(req.body), emailEnabled));
     } catch (error) {
       if (error.validation) {
         // Only server-defined fields and a numeric index; never log the payload.

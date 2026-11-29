@@ -2,8 +2,9 @@
 
 An IT 610 project for checking NJIT course availability. Create an account to
 search for sections by term and department, check seat counts and status, and
-save sections to your watchlist. Email delivery is planned as a separate worker.
-The Watchlist currently shows a disabled notification control.
+save sections to your watchlist. The Notify toggle saves your preference for
+section openings and closings. Receiving notifications requires a verified
+email address and a delivery worker, which is planned separately.
 
 ## How it works
 

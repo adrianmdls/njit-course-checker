@@ -5,7 +5,8 @@ const argon2 = require('argon2');
 const { rateLimit } = require('express-rate-limit');
 const crypto = require('node:crypto');
 const { readVerificationKey } = require('./verification-token');
-const { withTransaction, issueVerification, verifyEmail, resendVerification } = require('./email-verification');
+const { issueVerification, verifyEmail, resendVerification } = require('./email-verification');
+const withTransaction = require('./db-transaction');
 
 class RegistrationConflict extends Error {}
 

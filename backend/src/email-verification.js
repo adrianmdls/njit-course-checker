@@ -2,23 +2,7 @@ const { timingSafeEqual } = require('node:crypto');
 const {
   generateVerificationToken, digestVerificationToken, verificationJobKey, encryptVerificationToken,
 } = require('./verification-token');
-
-async function withTransaction(pool, work) {
-  const connection = await pool.getConnection();
-  let reusable = true;
-  try {
-    await connection.beginTransaction();
-    const result = await work(connection);
-    await connection.commit();
-    return result;
-  } catch (error) {
-    try { await connection.rollback(); } catch { reusable = false; }
-    throw error;
-  } finally {
-    if (reusable) connection.release();
-    else connection.destroy();
-  }
-}
+const withTransaction = require('./db-transaction');
 
 async function issueVerification(connection, key, userId, email) {
   const token = generateVerificationToken();
@@ -83,4 +67,4 @@ async function resendVerification(pool, key, userId) {
   });
 }
 
-module.exports = { withTransaction, issueVerification, verifyEmail, resendVerification };
+module.exports = { issueVerification, verifyEmail, resendVerification };
