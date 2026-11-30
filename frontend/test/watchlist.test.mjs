@@ -4,6 +4,30 @@ import { componentHarness, deferred, reply } from './component-harness.mjs'
 
 const notifyButton = host => host.find(node => node.type === 'button' && node.props['aria-label']?.startsWith('Email notifications for'))
 
+test('watchlist reloads auth for verification denial and displays unrelated failures normally', async () => {
+  for (const response of [
+    reply(403, { code: 'EMAIL_VERIFICATION_REQUIRED' }),
+    reply(403, { error: 'Invalid request origin' }),
+    null,
+  ]) {
+    const refreshes = []
+    const harness = await componentHarness(async () => {
+      if (!response) throw new TypeError('Network error')
+      return response
+    }, { refresh: verificationDenied => refreshes.push(verificationDenied) })
+    const host = await harness.mount('../src/pages/Dashboard.jsx', 'default')
+    await host.flush()
+    if ((await response?.json())?.code) {
+      assert.deepEqual(refreshes, [true])
+      assert.throws(() => host.find(node => node.props.role === 'alert'), /Element not found/)
+    } else {
+      assert.deepEqual(refreshes, [])
+      assert.match(host.find(node => node.props.role === 'alert').props.children[0], /Unable to load your watchlist/)
+    }
+    host.unmount()
+  }
+})
+
 test('inactive watched sections show Unavailable, last seen, and remain removable', async () => {
   const seen = '2026-11-17T12:00:00.000Z'
   const requests = []

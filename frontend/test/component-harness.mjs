@@ -9,10 +9,12 @@ export function deferred() {
   const promise = new Promise((yes, no) => { resolve = yes; reject = no })
   return { promise, resolve, reject }
 }
-export const reply = (status, data) => ({ status, ok: status >= 200 && status < 300, json: async () => data })
+export const reply = (status, data, headers = {}) => ({
+  status, ok: status >= 200 && status < 300, json: async () => data, headers: new Headers(headers),
+})
 const same = (a, b) => a && b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
 
-export async function componentHarness(fetch, auth = { refresh() {} }, globals = {}) {
+export async function componentHarness(fetch, auth = { refresh() {} }, globals = {}, router = {}) {
   let active
   const element = (type, props, ...children) => ({ type, props: { ...props, children: children.flat(Infinity) } })
   const hooks = {
@@ -44,7 +46,7 @@ export async function componentHarness(fetch, auth = { refresh() {} }, globals =
       }
     },
   }
-  const context = vm.createContext({ fetch, AbortController, URLSearchParams, element, setTimeout, clearTimeout, ...globals })
+  const context = vm.createContext({ fetch, AbortController, URLSearchParams, element, setTimeout, clearTimeout, setInterval, clearInterval, ...globals })
   const modules = new Map()
   function synthetic(name, values) {
     const module = new vm.SyntheticModule(Object.keys(values), function () {
@@ -53,7 +55,7 @@ export async function componentHarness(fetch, auth = { refresh() {} }, globals =
     modules.set(name, module)
   }
   synthetic('react', hooks)
-  synthetic('react-router', { Navigate: 'Navigate', Outlet: 'Outlet' })
+  synthetic('react-router', { Link: 'Link', Navigate: 'Navigate', Outlet: 'Outlet', ...router })
   synthetic('lucide-react', { Search: 'Search', BookmarkPlus: 'BookmarkPlus', Check: 'Check', Bookmark: 'Bookmark', Trash2: 'Trash2', Info: 'Info', Bell: 'Bell', ChevronDown: 'ChevronDown', Clock: 'Clock' })
   async function load(name) {
     if (modules.has(name)) return modules.get(name)

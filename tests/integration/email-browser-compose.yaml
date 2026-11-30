@@ -1,0 +1,20 @@
+# Overrides for the disposable test of the root Compose configuration.
+services:
+  db:
+    container_name: !reset null
+    ports: !reset []
+    volumes:
+      - type: tmpfs
+        target: /var/lib/mysql
+    healthcheck:
+      interval: 1s
+  backend:
+    healthcheck:
+      interval: 1s
+  frontend:
+    container_name: !reset null
+    ports: !override
+      - "127.0.0.1:${INTEGRATION_HTTP_PORT}:80"
+  mailpit:
+    ports: !override
+      - "127.0.0.1::8025"

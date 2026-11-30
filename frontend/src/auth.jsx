@@ -2,6 +2,32 @@
 import { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react'
 import { Navigate, Outlet } from 'react-router'
 
+export const verificationRequiredPath = '/verification-required'
+const sessionError = 'Unable to check your session. Please retry.'
+
+function hasVerificationStatus(user) {
+  return typeof user?.email_verification_required === 'boolean'
+}
+
+async function readSessionUser() {
+  const { user } = await authRequest('me')
+  if (!hasVerificationStatus(user)) throw new Error(sessionError)
+  return user
+}
+
+export async function recoverApplicationAccess(response, refresh, signal) {
+  if (response.status === 401) {
+    refresh()
+    return true
+  }
+  if (response.status !== 403) return false
+  const data = await response.json().catch(() => null)
+  if (signal?.aborted) return true
+  if (data?.code !== 'EMAIL_VERIFICATION_REQUIRED') return false
+  refresh(true)
+  return true
+}
+
 export async function authRequest(path, body) {
   const response = await fetch(`/api/auth/${path}`, {
     method: body === undefined ? 'GET' : 'POST',
@@ -9,13 +35,14 @@ export async function authRequest(path, body) {
     headers: body === undefined ? {} : { 'Content-Type': 'application/json', 'X-Requested-With': 'NJIT-Course-Checker' },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   })
-  const data = response.status === 204 ? null : await response.json()
   if (!response.ok) {
+    const data = await response.json().catch(() => null)
     const error = new Error(data?.error || 'Request failed')
     error.status = response.status
+    if (response.status === 429) error.retryAfter = response.headers.get('Retry-After')
     throw error
   }
-  return data
+  return response.status === 202 || response.status === 204 ? null : response.json()
 }
 const AuthContext = createContext(null)
 export function AuthProvider({ children }) {
@@ -25,20 +52,22 @@ export function AuthProvider({ children }) {
   // Session reads may only update the auth generation in which they started.
   const generation = useRef(0)
   const sessionRequest = useRef(0)
-  const refresh = useCallback(async () => {
+  const refresh = useCallback(async (verificationDenied = false) => {
     const version = generation.current
     const request = ++sessionRequest.current
     const current = () => version === generation.current && request === sessionRequest.current
     setLoading(true)
     setError('')
     try {
-      const data = await authRequest('me')
-      if (current()) setUser(data.user)
+      const user = await readSessionUser()
+      // A contradictory session response would remount the denied page and repeat the request.
+      if (verificationDenied === true && !user.email_verification_required) throw new Error(sessionError)
+      if (current()) setUser(user)
     }
     catch (failure) {
       if (!current()) return
       setUser(null)
-      if (failure.status !== 401) setError('Unable to check your session. Please retry.')
+      if (failure.status !== 401) setError(sessionError)
     } finally { if (current()) setLoading(false) }
   }, [])
   useEffect(() => {
@@ -51,8 +80,21 @@ export function AuthProvider({ children }) {
     try {
       const data = await authRequest('login', { identifier, password })
       if (version !== generation.current) return
-      setUser(data.user)
+      let user = data?.user
+      if (!hasVerificationStatus(user)) {
+        setLoading(true)
+        try { user = await readSessionUser() }
+        catch {
+          if (version !== generation.current) return
+          setUser(null)
+          setError(sessionError)
+          throw new Error(sessionError)
+        }
+      }
+      if (version !== generation.current) return
+      setUser(user)
       setError('')
+      return user
     } finally {
       if (version === generation.current) {
         // Also invalidate session reads started while this mutation was pending.
@@ -78,9 +120,16 @@ export function AuthProvider({ children }) {
   return <AuthContext.Provider value={{ user, loading, error, refresh, login, logout }}>{children}</AuthContext.Provider>
 }
 export function useAuth() { return useContext(AuthContext) }
-export function RequireAuth() {
+export function RequireAuth({ verificationPage = false }) {
   const { user, loading, error, refresh } = useAuth()
   if (loading) return <p role="status" className="p-10">Checking session…</p>
-  if (error) return <div className="p-10"><p role="alert">{error}</p><button onClick={refresh}>Retry</button></div>
-  return user ? <Outlet /> : <Navigate to="/login" replace />
+  if (error || (user && !hasVerificationStatus(user))) {
+    return <div className="p-10"><p role="alert">{error || sessionError}</p><button onClick={() => refresh()}>Retry</button></div>
+  }
+  if (!user) return <Navigate to="/login" replace />
+  const required = user.email_verification_required === true
+  if (required !== verificationPage) {
+    return <Navigate to={required ? verificationRequiredPath : '/dashboard'} replace />
+  }
+  return <Outlet />
 }

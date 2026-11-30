@@ -1,0 +1,440 @@
+import assert from 'node:assert/strict'
+import { execFileSync, spawn } from 'node:child_process'
+import { readdirSync, readFileSync } from 'node:fs'
+import { basename, isAbsolute } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { devTools } from './chrome_pipe.mjs'
+
+const { project, origin, backend, inbox, profile, compose, settings } = JSON.parse(readFileSync(0, 'utf8'))
+assert.match(project, /^njit-verify-test-[a-f0-9]{10}$/)
+assert.match(backend, /^[a-f0-9]{64}$/)
+assert.match(origin, /^http:\/\/localhost:[1-9]\d{0,4}$/)
+assert.match(inbox, /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/)
+assert.equal(compose[compose.indexOf('-p') + 1], project)
+assert.ok(isAbsolute(profile) && basename(profile).startsWith('njit-browser-test-') && readdirSync(profile).length === 0)
+
+function docker(...args) {
+  return execFileSync('docker', args, { encoding: 'utf8', timeout: 15000 })
+}
+
+const [container] = JSON.parse(docker('inspect', '--type', 'container', backend))
+assert.equal(container.Config.Labels['com.docker.compose.project'], project)
+assert.equal(container.Config.Labels['com.docker.compose.service'], 'backend')
+assert.ok(container.Config.Env.includes('DB_HOST=db') && container.Config.Env.includes('DB_PASSWORD=integration-only-password'))
+
+const email = 'verification_browser@example.invalid'
+const other = 'verification_other@example.invalid'
+const password = 'verification-browser-fixture-password'
+const requiredPath = '/verification-required'
+
+function sql(statement, params) {
+  const code = `const pool = require('./src/db');
+    pool.execute(process.argv[1], JSON.parse(process.argv[2]))
+      .then(([rows]) => process.stdout.write(JSON.stringify(rows)))
+      .finally(() => pool.end());`
+  return JSON.parse(docker('exec', backend, 'node', '-e', code, statement, JSON.stringify(params)))
+}
+
+async function waitFor(predicate, description, timeout = 10000) {
+  const deadline = Date.now() + timeout
+  do {
+    const result = await predicate()
+    if (result) return result
+    await delay(100)
+  } while (Date.now() < deadline)
+  assert.fail(`Timed out waiting for ${description}`)
+}
+
+async function mailpit(path) {
+  const response = await fetch(`${inbox}/api/v1/${path}`, { signal: AbortSignal.timeout(5000) })
+  assert.equal(response.status, 200)
+  return response.json()
+}
+
+async function message(subject, count = 1, recipient = email) {
+  const messages = await waitFor(async () => {
+    const { messages = [] } = await mailpit('messages')
+    const matches = messages.filter(mail => mail.Subject === subject && mail.To.some(to => to.Address === recipient))
+    return matches.length === count && matches
+  }, 'worker delivery to Mailpit', 20000)
+  return mailpit(`message/${encodeURIComponent(messages[0].ID)}`)
+}
+
+async function verificationLink(count) {
+  const mail = await message('Verify your NJIT Course Checker email', count)
+  const path = /\/verify-email#token=[A-Za-z0-9_-]{43}/.exec(mail.Text)?.[0]
+  assert.ok(path && mail.Text.includes(origin + path) && mail.HTML.includes(origin + path),
+    'Both mail bodies include a verification URL for the disposable frontend')
+  return origin + path
+}
+
+async function observe(status, enrolled) {
+  const response = await fetch(`${origin}/api/internal/sync/department`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer integration-only-checker-token' },
+    body: JSON.stringify({
+      subject: 'CS', term: '202710',
+      sections: [{
+        course: 'CS 100', title: 'Intro to Computing', crn: '12345', section: '001',
+        status, max_enrollment: 30, current_enrollment: enrolled,
+      }],
+    }),
+    signal: AbortSignal.timeout(5000),
+  })
+  assert.equal(response.status, 200)
+}
+
+const errors = []
+const chrome = spawn(process.env.CHROME_BIN || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  ['--headless', '--disable-gpu', '--disable-breakpad', '--disable-crash-reporter',
+    '--no-first-run', '--no-default-browser-check', '--remote-debugging-pipe',
+    `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] })
+
+try {
+  const cdp = devTools(chrome, errors)
+  const { targetId } = await cdp('Target.createTarget', { url: 'about:blank' })
+  const { sessionId } = await cdp('Target.attachToTarget', { targetId, flatten: true })
+  const send = (method, params) => cdp(method, params, sessionId)
+  await send('Page.enable')
+  await send('Runtime.enable')
+  await send('Network.enable')
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+    window.fill = (id, value) => {
+      const field = document.getElementById(id)
+      const select = field instanceof HTMLSelectElement
+      Object.getOwnPropertyDescriptor(select ? HTMLSelectElement.prototype : HTMLInputElement.prototype, 'value').set.call(field, value)
+      field.dispatchEvent(new Event(select ? 'change' : 'input', { bubbles: true }))
+    }
+    window.button = text => [...document.querySelectorAll('button')].find(node => node.textContent.trim() === text)
+    window.verificationPosts = 0
+    window.watchlistRequests = 0
+    window.dashboardMounted = false
+    new MutationObserver(() => {
+      if (document.querySelector('#watchlist-heading')) window.dashboardMounted = true
+    }).observe(document, { childList: true, subtree: true })
+    const realFetch = window.fetch.bind(window)
+    window.fetch = async (path, options) => {
+      if (path === '/api/watchlist') window.watchlistRequests++
+      if (path === '/api/auth/verify-email') {
+        window.verificationPosts++
+        if (window.holdVerification) {
+          return new Promise(resolve => { window.releaseVerification = () => resolve(realFetch(path, options)) })
+        }
+      }
+      const response = await realFetch(path, options)
+      if (response.ok && ((path === '/api/auth/login' && window.omitLoginPolicy) ||
+          (path === '/api/auth/me' && (window.invalidSessionPolicy || sessionStorage.getItem('fixture-stale-policy'))))) {
+        const data = await response.json()
+        if (path.endsWith('/login')) delete data.user.email_verification_required
+        else if (window.invalidSessionPolicy) data.user.email_verification_required = 'false'
+        else {
+          sessionStorage.removeItem('fixture-stale-policy')
+          data.user.email_verification_required = false
+        }
+        return Response.json(data, { status: response.status })
+      }
+      return response
+    }
+  ` })
+  const evaluate = async expression => {
+    const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+    if (result.exceptionDetails) throw new Error(`Browser evaluation failed: ${result.exceptionDetails.text}`)
+    return result.result.value
+  }
+  const waitPage = (expression, description) => waitFor(async () => {
+    try { return await evaluate(expression) }
+    catch (error) {
+      if (/execution context|context with specified id/i.test(error.message)) return false
+      throw error
+    }
+  }, description)
+  const navigate = url => send('Page.navigate', { url: url.startsWith('/') ? origin + url : url })
+  const click = text => evaluate(`button(${JSON.stringify(text)}).click()`)
+  const text = (selector, expected) => `document.querySelector(${JSON.stringify(selector)})?.textContent.includes(${JSON.stringify(expected)})`
+  const confirmedPage = () => waitPage("location.pathname === '/verify-email' && location.hash === '' && Boolean(button('Verify email'))", 'the confirmation page')
+  const dashboard = () => waitPage("location.pathname === '/dashboard' && Boolean(button('Search Courses'))", 'the dashboard')
+  const verificationRequired = () => waitPage(
+    `location.pathname === '${requiredPath}' && ${text('main h1', 'Verify your email to continue')}`, 'the verification-required page')
+  const followLink = path => evaluate(`document.querySelector('main a[href="${path}"]').click()`)
+  const login = async (account, next) => {
+    await waitPage("location.pathname === '/login' && Boolean(document.getElementById('username'))", 'login')
+    await evaluate(`fill('username', ${JSON.stringify(account)}); fill('password', ${JSON.stringify(password)});
+      document.querySelector('button[type=submit]').click()`)
+    await next()
+  }
+  const request = (path, method = 'GET', body) => evaluate(`fetch(${JSON.stringify(path)}, {
+    method: ${JSON.stringify(method)}, headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'NJIT-Course-Checker' },
+    body: JSON.stringify(${JSON.stringify(body)}),
+  }).then(async response => ({ status: response.status, body: await response.json() }))`)
+  const expectInvalid = async () => {
+    await click('Verify email')
+    await waitPage(text('[role=alert]', 'invalid or expired'), 'the invalid-link response')
+  }
+  const verified = () => evaluate("fetch('/api/auth/me').then(r => r.json()).then(r => r.user.email_verified)")
+
+  const asset = () => evaluate("document.querySelector('script[type=module]').getAttribute('src')")
+  await navigate('/login')
+  await waitPage("Boolean(document.getElementById('username'))", 'login in the previous build')
+  const oldAsset = await asset()
+  const oldDocument = await evaluate('performance.timeOrigin')
+  const deploy = (...args) => execFileSync('docker', [...compose, ...args], {
+    env: { ...process.env, ...settings }, timeout: 120000, stdio: 'pipe',
+  })
+  deploy('build', 'frontend')
+  deploy('up', '-d', '--no-deps', '--no-build', 'frontend')
+  await waitFor(async () => {
+    try { return (await fetch(origin + '/login')).ok } catch { return false }
+  }, 'the rebuilt frontend')
+  assert.equal(await evaluate('performance.timeOrigin'), oldDocument)
+  assert.equal(await asset(), oldAsset)
+  await send('Page.reload')
+  await waitPage(`performance.timeOrigin !== ${oldDocument} && Boolean(document.getElementById('username'))`, 'new document after reload')
+  const newAsset = await asset()
+  assert.notEqual(newAsset, oldAsset)
+  for (const path of ['/', '/index.html', '/login', '/verify-email']) {
+    const reply = await fetch(origin + path)
+    assert.equal(reply.status, 200)
+    assert.equal(reply.headers.get('cache-control'), 'no-cache')
+  }
+  const assetResponse = await fetch(origin + newAsset)
+  assert.match(assetResponse.headers.get('cache-control'), /max-age=31536000, immutable/)
+  console.log('PASS older document kept its bundle across a frontend rebuild and reload picked up the new bundle')
+
+  async function clickMailpitLink() {
+    const { targetId: mailTarget } = await cdp('Target.createTarget', { url: 'about:blank' })
+    const mailSession = (await cdp('Target.attachToTarget', { targetId: mailTarget, flatten: true })).sessionId
+    const mailSend = (method, params) => cdp(method, params, mailSession)
+    const mailEval = async (expression, options = {}) => (
+      await mailSend('Runtime.evaluate', { expression, ...options, returnByValue: true })
+    ).result.value
+    await mailSend('Page.navigate', { url: inbox })
+    const subject = "[...document.querySelectorAll('b')].find(el => el.textContent.trim() === 'Verify your NJIT Course Checker email')"
+    await waitFor(() => mailEval(`Boolean(${subject})`), 'Mailpit inbox message')
+    await mailEval(`(${subject}).click()`)
+    const frame = await waitFor(async () => (await mailSend('Page.getFrameTree')).frameTree.childFrames
+      ?.find(child => child.frame.url === 'about:srcdoc')?.frame, 'Mailpit HTML preview')
+    const world = await mailSend('Page.createIsolatedWorld', { frameId: frame.id })
+    const inside = await waitFor(() => mailEval(`(() => {
+      const link = document.querySelector('a[href*="/verify-email#"]')
+      if (!link) return null
+      const r = link.getBoundingClientRect()
+      return { x: r.x + r.width / 2, y: r.y + r.height / 2 }
+    })()`, { contextId: world.executionContextId }), 'verification anchor in preview')
+    const outside = await mailEval(`(() => {
+      const frame = document.getElementById('preview-html')
+      frame.scrollIntoView({block:'center'})
+      const r = frame.getBoundingClientRect()
+      return { x:r.x + frame.clientLeft, y:r.y + frame.clientTop }
+    })()`)
+    const point = { x: outside.x + inside.x, y: outside.y + inside.y }
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await mailSend('Input.dispatchMouseEvent', { type, ...point, button: 'left', clickCount: 1 })
+    }
+    const opened = await waitFor(async () => (await cdp('Target.getTargets')).targetInfos.find(
+      t => t.type === 'page' && t.targetId !== targetId && t.url.startsWith(origin + '/verify-email')
+    ), 'new verification tab from Mailpit')
+    const openedSession = (await cdp('Target.attachToTarget', { targetId: opened.targetId, flatten: true })).sessionId
+    await waitFor(async () => (await cdp('Runtime.evaluate', {
+      expression: "location.pathname === '/verify-email' && location.hash === '' && document.querySelector('main button[type=submit]')?.textContent === 'Verify email'",
+      returnByValue: true,
+    }, openedSession)).result.value, 'explicit verification confirmation from Mailpit')
+    const automaticRequest = await cdp('Runtime.evaluate', {
+      expression: "performance.getEntriesByType('resource').some(entry => new URL(entry.name).pathname === '/api/auth/verify-email')",
+      returnByValue: true,
+    }, openedSession)
+    assert.equal(automaticRequest.result.value, false)
+    assert.equal(await verified(), false)
+    await cdp('Target.closeTarget', { targetId: opened.targetId })
+    await cdp('Target.closeTarget', { targetId: mailTarget })
+    console.log('PASS Mailpit UI opened explicit confirmation in a new tab without consuming the token')
+  }
+
+  await navigate('/register')
+  await waitPage("Boolean(document.getElementById('register-confirm'))", 'registration form')
+  const registrationDocument = await evaluate('performance.timeOrigin')
+  await evaluate(`fill('register-username', 'verification_browser'); fill('register-email', ${JSON.stringify(email)});
+    fill('register-password', ${JSON.stringify(password)}); fill('register-confirm', ${JSON.stringify(password)});
+    document.querySelector('button[type=submit]').click()`)
+  await waitPage(text('[role=status]', 'Check your inbox'), 'registration success with email guidance')
+  const first = await verificationLink(1)
+  // This account represents a pre-existing user with no verification issuance.
+  sql(`INSERT INTO Users (username, email, password_hash)
+    SELECT 'verification_other', ?, password_hash FROM Users WHERE email = ?`, [other, email])
+
+  await login(email, verificationRequired)
+  assert.ok(await evaluate(`performance.timeOrigin === ${registrationDocument} && !window.dashboardMounted && window.watchlistRequests === 0`))
+  assert.ok(await evaluate(text('main strong', email)))
+  await clickMailpitLink()
+  const { user: pendingUser } = (await request('/api/auth/me')).body
+  assert.equal(pendingUser.email_verified, false)
+  assert.equal(pendingUser.email_verification_required, true)
+  for (const path of ['/dashboard', '/account']) {
+    await navigate(path)
+    await verificationRequired()
+    assert.ok(await evaluate("!document.querySelector('header a[href=\"/dashboard\"], header a[href=\"/account\"]')"))
+  }
+  for (const [path, method, body] of [
+    ['/api/courses/options'], ['/api/courses?term=202710&subject=CS'], ['/api/watchlist'],
+    ['/api/watchlist', 'POST', { section_id: 1 }], ['/api/watchlist/1', 'PATCH', { notifications_enabled: true }],
+    ['/api/watchlist/1', 'DELETE', {}],
+  ]) {
+    assert.deepEqual(await request(path, method, body), {
+      status: 403, body: { error: 'Email verification required', code: 'EMAIL_VERIFICATION_REQUIRED' },
+    })
+  }
+  assert.equal((await request('/api/health')).status, 200)
+  await observe('CLOSED', 30)
+  // Simulate stale client auth once. The watchlist response comes from the real backend.
+  await evaluate("sessionStorage.setItem('fixture-stale-policy', 'yes')")
+  await navigate('/dashboard')
+  await verificationRequired()
+  assert.equal(await evaluate('window.watchlistRequests'), 1)
+  console.log('PASS a real verification-required 403 refreshed auth and redirected without repeating the watchlist request')
+  await click('Logout')
+  await waitPage("location.pathname === '/login' && Boolean(document.getElementById('username'))", 'restricted user logout')
+  assert.equal((await request('/api/auth/me')).status, 401)
+  await evaluate("window.omitLoginPolicy = true")
+  await login(email, verificationRequired)
+  await click('Logout')
+  await waitPage("location.pathname === '/login' && Boolean(document.getElementById('username'))", 'logout after login policy fallback')
+  await evaluate('window.omitLoginPolicy = true; window.invalidSessionPolicy = true; window.dashboardMounted = false; window.watchlistRequests = 0')
+  await login(email, () => waitPage(
+    `location.pathname === '/login' && ${text('main [role=alert]', 'Unable to check your session')}`,
+    'login fails safely when session policy is malformed'))
+  assert.ok(await evaluate('!window.dashboardMounted && window.watchlistRequests === 0'))
+  assert.equal(await evaluate(`fetch('/api/auth/logout', {method:'POST', headers:{
+    'Content-Type':'application/json', 'X-Requested-With':'NJIT-Course-Checker'}, body:'{}'}).then(r=>r.status)`), 204)
+  console.log('PASS login recovered a missing policy through /me and blocked access for a malformed session policy')
+  console.log('PASS unverified login, direct protected route and API guards, logout, health and checker ingestion')
+
+  await navigate('/verify-email')
+  await waitPage(text('[role=alert]', 'missing its token'), 'missing token')
+  await navigate('/verify-email#token=short')
+  await waitPage(text('[role=alert]', 'malformed'), 'malformed token')
+  assert.equal(await evaluate('window.verificationPosts'), 0)
+
+  await navigate(first)
+  await waitPage(text('main', 'Log in with the account that received'), 'the signed-out verification redirect')
+  const secret = new URL(first).hash.slice('#token='.length)
+  assert.ok(await evaluate(`location.hash === '' && location.search === '' &&
+    !JSON.stringify(history.state).includes(${JSON.stringify(secret)}) && localStorage.length === 0 &&
+    sessionStorage.length === 0 && window.verificationPosts === 0`), 'The token exists only in app memory')
+  await login(other, confirmedPage)
+  assert.ok(await evaluate(text('main strong', other)))
+  await expectInvalid()
+  assert.equal(await verified(), false)
+  await click('Use a different account')
+  await login(email, confirmedPage)
+  assert.ok(await evaluate(text('main strong', email)))
+  assert.equal(await evaluate('window.verificationPosts'), 1, 'Login did not submit verification')
+  assert.equal(await verified(), false)
+  console.log('PASS signed-out Mailpit link, explicit confirmation, wrong account rejection and account switching')
+
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
+  assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'))
+  await send('Network.setBlockedURLs', { urls: [`${origin}/api/auth/verify-email`] })
+  await click('Verify email')
+  await waitPage(text('[role=alert]', 'Unable to verify'), 'verification network failure')
+  await send('Network.setBlockedURLs', { urls: [] })
+  assert.equal(await verified(), false)
+
+  await followLink(requiredPath)
+  await verificationRequired()
+  assert.ok(await evaluate('document.documentElement.scrollWidth <= innerWidth'))
+  await send('Network.setBlockedURLs', { urls: [`${origin}/api/auth/resend-verification`] })
+  await click('Resend verification email')
+  await waitPage(text('[role=alert]', 'Unable to request'), 'resend network failure')
+  await send('Network.setBlockedURLs', { urls: [] })
+  await click('Resend verification email')
+  const resend = "document.querySelector('main button')"
+  await waitPage(`${resend}.disabled && /Resend available in \\d+s/.test(${resend}.textContent)`, 'the actual Retry-After cooldown')
+  const cooldownLabel = await evaluate(`${resend}.textContent`)
+  await waitPage(`${resend}.textContent !== ${JSON.stringify(cooldownLabel)}`,
+    'the cooldown countdown')
+
+  // Age the fixture issuance instead of waiting an hour or sleeping through the cooldown.
+  sql(`UPDATE EmailVerificationTokens SET issued_at = UTC_TIMESTAMP(6) - INTERVAL 1 HOUR,
+    expires_at = UTC_TIMESTAMP(6) - INTERVAL 1 SECOND WHERE email = ?`, [email])
+  await navigate(first)
+  await confirmedPage()
+  await expectInvalid()
+  // Make the past issuance live again so that the next rejection tests supersession alone.
+  sql('UPDATE EmailVerificationTokens SET expires_at = UTC_TIMESTAMP(6) + INTERVAL 30 MINUTE WHERE email = ?', [email])
+  await followLink(requiredPath)
+  await verificationRequired()
+  await click('Resend verification email')
+  await waitPage(text('[role=status]', 'Verification email queued'), 'resend accepted')
+  const replacement = await verificationLink(2)
+  assert.ok(replacement !== first, 'Resend issued a different link')
+  await navigate(first)
+  await confirmedPage()
+  await expectInvalid()
+  console.log('PASS network failures, server resend cooldown, delivery of replacement, expiry and supersession')
+
+  await navigate(replacement)
+  await confirmedPage()
+  const before = await evaluate('window.verificationPosts')
+  await evaluate("window.holdVerification = true; button('Verify email').click()")
+  await waitPage("button('Verify email').disabled", 'pending confirmation')
+  await evaluate("document.querySelector('main form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))")
+  assert.equal(await evaluate('window.verificationPosts'), before + 1)
+  await evaluate('window.releaseVerification(); window.holdVerification = false')
+  await waitPage(text('[role=status]', 'Email verified.'), 'successful verification')
+  const { user: verifiedUser } = (await request('/api/auth/me')).body
+  assert.equal(verifiedUser.email_verified, true)
+  assert.equal(verifiedUser.email_verification_required, false)
+  assert.equal(sql('SELECT email_verified FROM Users WHERE email = ?', [email])[0].email_verified, 1)
+  await followLink('/dashboard')
+  await dashboard()
+  await navigate('/account')
+  await waitPage("location.pathname === '/account' && Boolean(document.querySelector('main h1'))", 'the unlocked account page')
+  await navigate(requiredPath)
+  await dashboard()
+  await click('Search Courses')
+  await waitPage("Boolean(document.querySelector('#search-term option[value=\"202710\"]'))", 'search term')
+  await evaluate("fill('search-term', '202710'); fill('search-department', 'CS')")
+  await waitPage("Boolean(document.getElementById('department-option-CS'))", 'search department')
+  await evaluate("document.getElementById('department-option-CS').click()")
+  await evaluate("document.querySelector('button[type=submit]').click()")
+  await waitPage("button('Add') && !button('Add').disabled", 'search result')
+  await click('Add')
+  await waitPage("Boolean(button('Added'))", 'added watch')
+  await click('Watchlist')
+  const notify = "document.querySelector('button[aria-describedby=notify-help]')"
+  await waitPage(`${notify} && !${notify}.disabled`, 'watchlist row')
+  await evaluate(`${notify}.click()`)
+  await waitPage(`${notify}.getAttribute('aria-pressed') === 'true' && !${notify}.disabled`, 'saved Notify preference')
+
+  await navigate(replacement)
+  await confirmedPage()
+  await expectInvalid()
+  console.log('PASS browser verification unlocked the dashboard, account, search and watchlist, and rejected reuse of the link')
+
+  await observe('OPEN', 28)
+  const notification = await message('NJIT course section opened')
+  assert.ok(notification.Text.includes('CRN: 12345'))
+  console.log('PASS opted-in watch received a real course availability email after verification')
+
+  await followLink('/dashboard')
+  await dashboard()
+  await click('Logout')
+  await login(other, verificationRequired)
+  assert.ok(await evaluate(text('main strong', other)))
+  assert.deepEqual(sql('SELECT email FROM EmailVerificationTokens WHERE email = ?', [other]), [])
+  await click('Resend verification email')
+  await waitPage(text('[role=status]', 'Verification email queued'), 'first verification email for an existing account')
+  await message('Verify your NJIT Course Checker email', 1, other)
+  assert.equal(await verified(), false)
+  console.log('PASS an existing unverified account requested and received its first verification email')
+  sql('UPDATE Users SET email_verified = TRUE WHERE email = ?', [other])
+  await click('Resend verification email')
+  await dashboard()
+  assert.deepEqual(errors, [])
+  console.log('PASS resend conflict refreshed a stale session and unlocked the dashboard')
+} finally {
+  if (chrome.pid && chrome.exitCode === null && chrome.signalCode === null) {
+    const exited = new Promise(resolve => chrome.once('exit', resolve))
+    chrome.kill('SIGTERM')
+    await Promise.race([exited, delay(5000, undefined, { ref: false })])
+  }
+}

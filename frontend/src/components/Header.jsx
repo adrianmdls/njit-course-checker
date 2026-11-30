@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { useAuth } from '../auth'
+import { useAuth, verificationRequiredPath } from '../auth'
 import { Link, useLocation } from 'react-router'
 import { House, UserRound, LogOut } from 'lucide-react'
 
@@ -14,7 +14,7 @@ export default function Header() {
     try { await logout() } catch { setError('Logout failed. Please try again.') }
     finally { setPending(false) }
   }
-  const isAuthPage = !user
+  const verificationRequired = user?.email_verification_required === true
 
   const navButton =
     'inline-flex h-[50px] shrink-0 items-center justify-center gap-2 rounded-md border px-4 py-2.5 font-semibold transition-colors'
@@ -31,7 +31,7 @@ export default function Header() {
     <header className="border-b border-slate-200 bg-white">
       <div className="mx-auto flex min-h-20 max-w-[1800px] flex-col items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:flex-row lg:px-12">
         <Link
-          to="/login"
+          to={verificationRequired ? verificationRequiredPath : '/login'}
           className="text-center text-xl font-bold text-[#0B1733] sm:text-2xl lg:text-3xl"
         >
           <span className="text-[#D60000]">NJIT</span>{' '}
@@ -42,7 +42,7 @@ export default function Header() {
           aria-label="Main navigation"
           className="flex flex-wrap items-center justify-center gap-2 sm:gap-3"
         >
-          {isAuthPage ? (
+          {!user ? (
             <>
               <Link
                 to="/login"
@@ -62,23 +62,27 @@ export default function Header() {
             </>
           ) : (
             <>
-              <Link
-                to="/dashboard"
-                className={navButtonClass('/dashboard')}
-                aria-current={location.pathname === '/dashboard' ? 'page' : undefined}
-              >
-                <House size={20} />
-                Home
-              </Link>
+              {!verificationRequired && (
+                <>
+                  <Link
+                    to="/dashboard"
+                    className={navButtonClass('/dashboard')}
+                    aria-current={location.pathname === '/dashboard' ? 'page' : undefined}
+                  >
+                    <House size={20} />
+                    Home
+                  </Link>
 
-              <Link
-                to="/account"
-                className={navButtonClass('/account')}
-                aria-current={location.pathname === '/account' ? 'page' : undefined}
-              >
-                <UserRound size={20} />
-                Account
-              </Link>
+                  <Link
+                    to="/account"
+                    className={navButtonClass('/account')}
+                    aria-current={location.pathname === '/account' ? 'page' : undefined}
+                  >
+                    <UserRound size={20} />
+                    Account
+                  </Link>
+                </>
+              )}
 
               <button
                 onClick={handleLogout}

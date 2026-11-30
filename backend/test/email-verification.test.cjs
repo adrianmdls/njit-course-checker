@@ -5,6 +5,8 @@ const { test } = require('node:test');
 const express = require('express');
 const mysql = require('mysql2/promise');
 const createAuth = require('../src/auth');
+const createCourses = require('../src/courses');
+const createWatchlist = require('../src/watchlist');
 const {
   readVerificationKey, digestVerificationToken, verificationJobKey, decryptVerificationToken,
 } = require('../src/verification-token');
@@ -18,6 +20,8 @@ async function startAuth(t, pool) {
   const app = express();
   app.set('trust proxy', 1);
   app.use('/api/auth', auth.router);
+  app.use('/api/courses', createCourses(pool, auth));
+  app.use('/api/watchlist', createWatchlist(pool, auth));
   app.use((error, req, res, next) => res.status(503).json({ error: 'Test database failure' }));
   const server = await new Promise((resolve, reject) => {
     const listener = app.listen(0, '127.0.0.1', () => resolve(listener));
@@ -28,7 +32,7 @@ async function startAuth(t, pool) {
     server.closeAllConnections();
   }));
 
-  return (path, cookie = '', body, headers = {}) => fetch(`http://127.0.0.1:${server.address().port}/api/auth/${path}`, {
+  return (path, cookie = '', body, headers = {}) => fetch(`http://127.0.0.1:${server.address().port}${path.startsWith('/') ? path : `/api/auth/${path}`}`, {
     method: body === undefined ? 'GET' : 'POST',
     headers: { Cookie: cookie, ...(body !== undefined && {
       Origin: origin, 'X-Requested-With': 'NJIT-Course-Checker', 'Content-Type': 'application/json',
@@ -42,10 +46,12 @@ function registration(username) {
   return { username, email: `${username}@example.invalid`, password };
 }
 
-async function login(request, username, verified = false) {
+async function login(request, username, { verified = false, required = true } = {}) {
   const response = await request('login', '', { identifier: username, password });
   assert.equal(response.status, 200);
-  assert.equal((await response.json()).user.email_verified, verified);
+  const { user } = await response.json();
+  assert.equal(user.email_verified, verified);
+  assert.equal(user.email_verification_required, required);
   return response.headers.get('set-cookie').split(';')[0];
 }
 
@@ -73,7 +79,7 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
 
   const env = process.env;
   process.env = { ...env, APP_ENV: 'development', APP_ORIGIN: origin,
-    SESSION_SECRET: 'disposable-verification-session-secret', EMAIL_ENABLED: 'false' };
+    SESSION_SECRET: 'disposable-verification-session-secret', EMAIL_ENABLED: 'false', SEARCH_TERMS: '["202710"]' };
   t.after(() => { process.env = env; });
   for (const name of ['EMAIL_FROM', 'SMTP_HOST', 'SMTP_PORT', 'SMTP_TLS_MODE', 'SMTP_USER', 'SMTP_PASSWORD']) {
     delete process.env[name];
@@ -92,12 +98,19 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
   await t.test('disabled registration and login work without scheduling an issuance', async t => {
     delete process.env.EMAIL_TOKEN_ENCRYPTION_KEY;
     const request = await startAuth(t, pool);
-    assert.equal((await request('register', '', registration('legacy'))).status, 201);
+    const registered = await request('register', '', registration('legacy'));
+    assert.equal(registered.status, 201);
+    assert.equal((await registered.json()).verification_email_queued, false);
     legacyUser = await user('legacy');
     assert.equal(legacyUser.email_verified, 0);
     assert.equal(await issuance(legacyUser.id), undefined);
     assert.deepEqual(await outbox(legacyUser.id), []);
-    const cookie = await login(request, 'legacy');
+    const cookie = await login(request, 'legacy', { required: false });
+    const me = (await (await request('me', cookie)).json()).user;
+    assert.equal(me.email_verified, false);
+    assert.equal(me.email_verification_required, false);
+    assert.equal((await request('/api/courses?term=202710&subject=CS', cookie)).status, 200);
+    assert.equal((await request('/api/watchlist', cookie)).status, 200);
     assert.equal((await request('verify-email', cookie, {})).status, 503);
     assert.equal((await request('resend-verification', cookie, {})).status, 503);
   });
@@ -164,6 +177,7 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
   }
 
   const request = await startAuth(t, appPool);
+  const restricted = { error: 'Email verification required', code: 'EMAIL_VERIFICATION_REQUIRED' };
   let primary, other, primaryCookie, initialToken, otherToken, secondToken, lastToken;
   const verify = token => request('verify-email', primaryCookie, { token });
   const resend = () => request('resend-verification', primaryCookie, {});
@@ -182,7 +196,10 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
   await t.test('enabled registration queues one encrypted job and preserves duplicate and session behavior', async () => {
     const registered = await request('register', '', { ...registration('primary'), email: '  PRIMARY@example.invalid  ' });
     assert.equal(registered.status, 201);
-    assert.deepEqual(await registered.json(), { message: 'Account created. Please log in.' });
+    assert.deepEqual(await registered.json(), {
+      message: 'Account created. Please log in.',
+      verification_email_queued: true,
+    });
     assert.equal(registered.headers.get('set-cookie'), null);
     assert.equal((await request('register', '', registration('primary'))).status, 409);
     assert.equal((await request('register', '', registration('other'))).status, 201);
@@ -195,6 +212,23 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
     otherToken = await activeToken(other.id);
     assert.equal((await outbox(primary.id)).length, 1);
     primaryCookie = await login(request, 'primary');
+  });
+
+  await t.test('email-enabled unverified sessions can read auth status but cannot read or mutate protected application data', async () => {
+    const me = await request('me', primaryCookie);
+    assert.equal(me.status, 200);
+    const { user } = await me.json();
+    assert.equal(user.email_verified, false);
+    assert.equal(user.email_verification_required, true);
+    assert.equal((await request('/api/courses/options')).status, 401);
+    for (const [path, body] of [
+      ['/api/courses?term=202710&subject=CS'], ['/api/courses/options'],
+      ['/api/watchlist'], ['/api/watchlist', { section_id: 1 }],
+    ]) {
+      const response = await request(path, primaryCookie, body);
+      assert.equal(response.status, 403);
+      assert.deepEqual(await response.json(), restricted);
+    }
   });
 
   await t.test('failures inserting the token or job roll back registration', async () => {
@@ -278,8 +312,12 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
     const jobs = await outbox(primary.id);
     assert.deepEqual(jobs.map(job => job.status), ['cancelled', 'cancelled', 'cancelled', 'pending']);
     assert.ok(jobs.slice(0, 3).every(job => job.payload === null && job.finished_at));
-    assert.equal((await (await request('me', primaryCookie)).json()).user.email_verified, true);
-    await login(request, 'primary', true);
+    const { user } = await (await request('me', primaryCookie)).json();
+    assert.equal(user.email_verified, true);
+    assert.equal(user.email_verification_required, false);
+    assert.equal((await request('/api/courses/options', primaryCookie)).status, 200);
+    assert.equal((await request('/api/watchlist', primaryCookie)).status, 200);
+    await login(request, 'primary', { verified: true, required: false });
     assert.ok(await activeToken(other.id) === otherToken, 'another account keeps its original issuance');
   });
 
@@ -287,9 +325,14 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
     const legacyCookie = await login(request, legacyUser.username);
     const otherCookie = await login(request, other.username);
     const headers = { 'X-Forwarded-For': '192.0.2.11' };
+    const protectedResponse = await request('/api/watchlist', legacyCookie);
+    assert.equal(protectedResponse.status, 403);
+    assert.deepEqual(await protectedResponse.json(), restricted);
+    assert.equal(await issuance(legacyUser.id), undefined);
     assert.equal((await request('resend-verification', legacyCookie, undefined, headers)).status, 404);
     assert.equal((await request('resend-verification', legacyCookie, {}, headers)).status, 202);
     await activeToken(legacyUser.id);
+    assert.equal((await user(legacyUser.username)).email_verified, 0);
     for (let i = 0; i < 9; i++) {
       const response = await request('resend-verification', primaryCookie, {}, headers);
       assert.equal(response.status, 409);
@@ -298,5 +341,7 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
     assert.equal(limited.status, 429);
     assert.ok(Number(limited.headers.get('retry-after')) > 0);
     assert.equal((await request('resend-verification', primaryCookie, {}, { 'X-Forwarded-For': '192.0.2.12' })).status, 409);
+    assert.equal((await request('logout', legacyCookie, {})).status, 204);
+    assert.equal((await request('me', legacyCookie)).status, 401);
   });
 });

@@ -10,7 +10,7 @@ See the [root README](../README.md#quick-start) to start the stack.
 | Method | Path | Request or result |
 |---|---|---|
 | GET | `/api/health` | Runs `SELECT 1`. Returns `200` when connected or `503` on failure. |
-| POST | `/api/auth/register` | JSON with `username`, `email`, and `password`. Returns `201`. |
+| POST | `/api/auth/register` | JSON with `username`, `email`, and `password`. Returns `201` with `message` and the boolean `verification_email_queued`. |
 | POST | `/api/auth/login` | JSON with `identifier` (username or email) and `password`. Returns the user and a session cookie on success or `401` for invalid credentials. |
 | GET | `/api/auth/me` | Returns the session user or `401` for a missing or expired session. |
 | POST | `/api/auth/logout` | Send `{}`. Destroys the session, clears the cookie, and returns `204`. |
@@ -182,10 +182,20 @@ for production.
 ### Email verification
 
 Email is disabled by default (`EMAIL_ENABLED=false`). Registration still creates
-an unverified account and returns `201`. It queues no verification job. Both
-verification POST endpoints return `503` to authenticated callers while disabled.
-Login, session restoration, and access to the existing authenticated features
-work for both verified and unverified accounts.
+an unverified account and returns `201` with `verification_email_queued: false`.
+Both verification POST endpoints return `503` to authenticated users while
+disabled. This setting allows local development without verification or SMTP.
+The final milestone deployment must set `EMAIL_ENABLED=true` and run the worker
+with working SMTP.
+
+With email enabled, successful login establishes a session for every account
+with valid credentials. An unverified account can use `/api/auth/me`, verify
+its email, request a new link, and log out. Course and watchlist endpoints
+return `403` with `{"error":"Email verification required","code":"EMAIL_VERIFICATION_REQUIRED"}`
+for that session. Login and `/api/auth/me` include the boolean
+`email_verification_required` on the user object. It is true when email is
+enabled and the account is unverified. Public health and checker-token
+authentication are independent of user verification.
 
 To enable verification locally, set `EMAIL_ENABLED=true` and set
 `EMAIL_TOKEN_ENCRYPTION_KEY` to 64 hex characters generated with
@@ -196,26 +206,28 @@ local volume predates it. Express only needs the feature flag and encryption key
 for email verification.
 
 Registration saves the unverified account, the SHA-256 digest of a one-hour
-verification token, and a pending outbox job in one transaction. Registration
-still requires a separate login. The verification and resend endpoints use the
-same JSON, session, and CSRF rules as other auth mutations. A successful
-verification atomically marks the user verified, consumes the token, and cancels
+verification token, and a pending outbox job in one transaction, then returns
+`verification_email_queued: true`. Registration still requires a separate login.
+The verification and resend endpoints use the same JSON, session, and CSRF
+rules as other auth mutations. A successful verification atomically marks the
+user verified, consumes the token, and cancels
 and clears the payload of any pending job for that issuance. Login and `/me`
 return the updated `email_verified` value. Resend uses a one-minute per-account
 cooldown from the latest issuance and a limit of 10 requests per IP per minute.
 It replaces the token, cancels and scrubs superseded pending jobs, and queues a
 replacement in one transaction. An existing unverified account without a token
-can request its first issuance through resend.
+can request its first issuance through resend. The account remains unverified
+until it confirms the link.
 
 The worker matches the job's deduplication key to the current token issuance,
 checks the recipient and expiry, and verifies the decrypted token against the
 stored SHA-256 digest. Both email versions link to
 `<APP_ORIGIN>/verify-email#token=<base64url-token>`. The fragment stays in the
-browser, outside ordinary HTTP access logs. The subsequent frontend page should
-read and remove the fragment, require the issuing account's session, and submit
-`{"token":"..."}` to `POST /api/auth/verify-email` with the usual CSRF headers.
-Opening the link performs no verification. The verification page is scheduled
-for a later change.
+browser, outside ordinary HTTP access logs. The frontend removes the fragment
+and keeps the token in memory through login. After the user confirms, it
+submits `{"token":"..."}` to `POST /api/auth/verify-email` with the usual CSRF
+headers. Wrong-account, expired, superseded, and previously used links all
+receive the same `400` response.
 
 ### Course notifications
 

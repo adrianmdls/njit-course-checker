@@ -77,13 +77,17 @@ module.exports = async function createAuth(pool) {
     (res.locals.restoringSession ? restoreSession : sessionMiddleware)(req, res, next);
   });
   const fields = 'id, username, email, email_verified, created_at';
-  const safeUser = user => ({ ...user, email_verified: Boolean(user.email_verified) });
+  const safeUser = user => ({
+    ...user,
+    email_verified: Boolean(user.email_verified),
+    email_verification_required: Boolean(verificationKey && !user.email_verified),
+  });
   const hashOptions = { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 };
   const dummyHash = await argon2.hash(crypto.randomBytes(32), hashOptions);
   const changeSession = (req, method) => new Promise((resolve, reject) => {
     req.session[method](error => error ? reject(error) : resolve());
   });
-  async function requireAuth(req, res, next) {
+  async function requireSession(req, res, next) {
     if (!req.session.userId) return res.status(401).json({ error: 'Authentication required' });
     if (Date.now() - req.session.authenticatedAt >= 8 * 60 * 60 * 1000) {
       await changeSession(req, 'destroy');
@@ -98,6 +102,15 @@ module.exports = async function createAuth(pool) {
     }
     req.user = safeUser(users[0]);
     next();
+  }
+  // Application routers use this gate. Verification routes use requireSession.
+  function requireAuth(req, res, next) {
+    return requireSession(req, res, () => {
+      if (req.user.email_verification_required) {
+        return res.status(403).json({ error: 'Email verification required', code: 'EMAIL_VERIFICATION_REQUIRED' });
+      }
+      next();
+    });
   }
   router.post('/register', async (req, res) => {
     const { username, email, password } = req.body || {};
@@ -121,19 +134,22 @@ module.exports = async function createAuth(pool) {
       if (error instanceof RegistrationConflict) return res.status(409).json({ error: 'Unable to register with these details' });
       throw error;
     }
-    res.status(201).json({ message: 'Account created. Please log in.' });
+    res.status(201).json({
+      message: 'Account created. Please log in.',
+      verification_email_queued: Boolean(verificationKey),
+    });
   });
   function requireVerificationEnabled(req, res, next) {
     if (!verificationKey) return res.status(503).json({ error: 'Email verification is unavailable' });
     next();
   }
-  router.post('/verify-email', requireAuth, requireVerificationEnabled, async (req, res) => {
+  router.post('/verify-email', requireSession, requireVerificationEnabled, async (req, res) => {
     if (!await verifyEmail(pool, req.user.id, req.body?.token)) {
       return res.status(400).json({ error: 'Invalid or expired verification token' });
     }
     res.sendStatus(204);
   });
-  router.post('/resend-verification', requireAuth, requireVerificationEnabled, async (req, res) => {
+  router.post('/resend-verification', requireSession, requireVerificationEnabled, async (req, res) => {
     const result = await resendVerification(pool, verificationKey, req.user.id);
     if (result.status === 'unavailable') {
       return res.status(409).json({ error: 'Unable to request email verification' });
@@ -166,7 +182,7 @@ module.exports = async function createAuth(pool) {
     res.clearCookie(cookieName, { httpOnly: true, sameSite: 'lax', secure: production, path: '/' });
     res.sendStatus(204);
   });
-  router.get('/me', requireAuth, (req, res) => res.json({ user: req.user }));
+  router.get('/me', requireSession, (req, res) => res.json({ user: req.user }));
   return { router, sessionMiddleware, requireAuth, requireMutation, async close() {
     clearInterval(cleanup);
     await store.close();

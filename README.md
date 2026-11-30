@@ -5,6 +5,8 @@ search for sections by term and department, check seat counts and status, and
 save sections to your watchlist. The Notify toggle saves your preference for
 section openings and closings. A separate, opt-in worker delivers verification
 and course emails. Receiving course notifications requires a verified address.
+When email is enabled, users must verify their address before accessing the
+dashboard, course search, or watchlists.
 
 ## How it works
 
@@ -74,6 +76,12 @@ To enable email on a fresh volume, set the email variables before starting
 Compose with the `email` profile. MariaDB provisions the worker account during
 initialization. Existing volumes use a manual migration and provisioning step.
 See the [local email setup](backend/README.md#run-email-locally) and [upgrade instructions](backend/README.md#upgrade-an-existing-local-database).
+
+The final milestone deployment must set `EMAIL_ENABLED=true` and run the email
+worker with working SMTP delivery. For local development without SMTP,
+`EMAIL_ENABLED=false` bypasses the verification requirement. Existing
+unverified accounts must verify when email is enabled. They can request a link
+after signing in.
 
 ## Documentation
 

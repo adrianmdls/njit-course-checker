@@ -5,6 +5,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { basename, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
+import { devTools } from './chrome_pipe.mjs'
 
 const { project, origin, containers, profile } = JSON.parse(readFileSync(0, 'utf8'))
 const services = ['backend', 'db', 'frontend', 'db-storage']
@@ -96,48 +97,6 @@ async function restartBackend() {
   return restarted.StartedAt
 }
 
-// Chrome's DevTools pipe keeps the debugging channel local to this process.
-function devTools(chrome, errors) {
-  let id = 0
-  let buffered = ''
-  const pending = new Map()
-  const close = error => {
-    for (const callback of pending.values()) callback.reject(error)
-    pending.clear()
-  }
-  chrome.on('error', close)
-  chrome.stdio[3].on('error', close)
-  chrome.stdio[4].on('error', close)
-  chrome.on('exit', () => close(new Error('Chrome exited')))
-  chrome.stdio[4].setEncoding('utf8').on('data', chunk => {
-    buffered += chunk
-    let end
-    while ((end = buffered.indexOf('\0')) !== -1) {
-      const message = JSON.parse(buffered.slice(0, end))
-      buffered = buffered.slice(end + 1)
-      if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text)
-      const callback = pending.get(message.id)
-      if (callback) {
-        pending.delete(message.id)
-        if (message.error) callback.reject(new Error(message.error.message))
-        else callback.resolve(message.result)
-      }
-    }
-  })
-  return (method, params = {}, sessionId) => new Promise((resolve, reject) => {
-    const commandId = ++id
-    const timer = setTimeout(() => {
-      pending.delete(commandId)
-      reject(new Error(`Chrome command timed out: ${method}`))
-    }, 15000)
-    pending.set(commandId, {
-      resolve: result => { clearTimeout(timer); resolve(result) },
-      reject: error => { clearTimeout(timer); reject(error) },
-    })
-    chrome.stdio[3].write(JSON.stringify({ id: commandId, method, params, sessionId }) + '\0')
-  })
-}
-
 inspectStack()
 await restartBackend()
 let chrome
@@ -224,6 +183,7 @@ try {
     document.querySelector('button[type="submit"]').click()`)
   await onPage('/login', '[role="status"]')
   assert.match(await evaluate(`document.querySelector('[role="status"]').textContent`), /Account created/)
+  assert.doesNotMatch(await evaluate(`document.querySelector('[role="status"]').textContent`), /Check your inbox/)
   const [user] = sql('SELECT id, LEFT(password_hash, 10) AS hash_prefix, email_verified FROM Users WHERE username=? AND email=?',
     [username, email])
   assert.equal(user.hash_prefix, '$argon2id$')
@@ -243,8 +203,24 @@ try {
     assert.equal(restored.status, 200)
     assert.equal(restored.body.user.id, user.id)
     assert.equal(restored.body.user.email_verified, false)
+    assert.equal(restored.body.user.email_verification_required, false)
   }
   await assertUser()
+  assert.equal((await auth('resend-verification', {})).status, 503)
+  assert.equal((await request('/api/courses/options')).status, 200)
+  assert.equal((await request('/api/watchlist')).status, 200)
+  await navigate('/verification-required')
+  await onPage('/dashboard', 'button')
+  await navigate('/account')
+  await onPage('/account', 'h1')
+  await navigate('/verify-email#token=' + 'A'.repeat(43))
+  await waitForPage(`location.pathname === '/verify-email' && location.hash === ''
+    && Boolean(button('Verify email'))`, 'the verification confirmation')
+  await evaluate(`button('Verify email').click()`)
+  await waitForPage(`document.querySelector('[role=alert]')?.textContent.includes('currently unavailable')`, 'disabled verification')
+  await navigate('/dashboard')
+  await onPage('/dashboard', 'button')
+  console.log('PASS: disabled email permits unverified accounts to use protected pages and APIs')
   const [firstSession] = sessions()
   assert.equal((await auth('login', { identifier: username, password })).status, 200)
   const saved = await cookie()

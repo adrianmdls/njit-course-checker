@@ -1,0 +1,166 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { componentHarness, deferred, reply } from './component-harness.mjs'
+
+const token = Buffer.alloc(32, 42).toString('base64url')
+const user = { id: 1, email: 'watcher@example.invalid', email_verified: false, email_verification_required: true }
+const verify = '../src/pages/VerifyEmail.jsx'
+const requiredPage = '../src/pages/VerificationRequired.jsx'
+const alert = host => host.find(node => node.props.role === 'alert').props.children.join('')
+const submit = host => host.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
+const resendButton = host => host.find(node => node.type === 'button').props
+
+async function verification(fetch, { link = { token, id: 'flow' }, auth = { user }, clearLink = () => {} } = {}) {
+  const harness = await componentHarness(fetch, auth, {}, { useOutletContext: () => ({ link, clearLink }) })
+  return harness.mount(verify, 'default')
+}
+
+test('fragment token must be canonical and the fragment is replaced with only a flow ID in history', async () => {
+  for (const [hash, expected] of [
+    [`#token=${token}`, token], ['#token=', null], ['#token=short', null],
+    [`#token=${token.slice(0, -1)}B`, null], [`#token=${token}&token=${token}`, null],
+  ]) {
+    let location = { pathname: '/verify-email', hash, key: 'link' }
+    const harness = await componentHarness(assert.fail, {}, {}, {
+      useLocation: () => location,
+      useNavigate: () => (path, options) => {
+        assert.equal(path, '/verify-email')
+        assert.equal(options.replace, true)
+        assert.equal(JSON.stringify(options.state), '{"verification":"link"}')
+        location = { pathname: path, hash: '', key: 'clean-url', state: options.state }
+      },
+    })
+    const host = await harness.mount('../src/layouts/VerificationFlow.jsx', 'default')
+    await host.flush()
+    assert.equal(host.tree.props.context.link.token, expected)
+    host.unmount()
+  }
+})
+
+test('missing or malformed links have an explanation and make no request', async () => {
+  for (const [link, message] of [[null, /missing its token/], [{ token: null }, /malformed/]]) {
+    const host = await verification(assert.fail, { link })
+    assert.match(alert(host), message)
+  }
+})
+
+test('signed-out users with a link are sent to login with the flow ID', async () => {
+  const host = await verification(assert.fail, { auth: { user: null } })
+  assert.equal(host.tree.type, 'Navigate')
+  assert.equal(host.tree.props.to, '/login')
+  assert.equal(JSON.stringify(host.tree.props.state), '{"verification":"flow"}')
+})
+
+test('verification waits for confirmation, blocks duplicate requests, and clears the token before session refresh', async () => {
+  const response = deferred()
+  const events = []
+  const host = await verification((path, request) => {
+    assert.equal(path, '/api/auth/verify-email')
+    assert.equal(request.method, 'POST')
+    assert.equal(request.credentials, 'same-origin')
+    assert.equal(request.headers['X-Requested-With'], 'NJIT-Course-Checker')
+    assert.equal(JSON.parse(request.body).token, token)
+    events.push('posted')
+    return response.promise
+  }, { auth: { user, refresh: () => events.push('refreshed') }, clearLink: () => events.push('cleared') })
+  assert.deepEqual(events, [])
+  assert.equal(host.find(node => node.type === 'Link').props.to, '/verification-required')
+  const pending = submit(host)
+  await submit(host)
+  await host.flush()
+  assert.deepEqual(events, ['posted'])
+  assert.equal(host.find(node => node.props.type === 'submit').props.disabled, true)
+  response.resolve(reply(204))
+  await pending
+  await host.flush()
+  assert.deepEqual(events, ['posted', 'cleared', 'refreshed'])
+  assert.match(host.find(node => node.props.role === 'status').props.children.join(''), /Email verified/)
+  assert.equal(host.find(node => node.type === 'Link').props.to, '/dashboard')
+})
+
+test('verification failures use safe copy and allow the account to be switched', async () => {
+  for (const [status, message] of [[400, /account that received it/], [503, /currently unavailable/], [500, /Unable to verify/], [null, /Unable to verify/]]) {
+    let signedOut = false
+    const host = await verification(async () => {
+      if (status === null) throw new Error(token)
+      return reply(status, { error: token })
+    }, { auth: { user, logout: () => { signedOut = true } } })
+    await submit(host)
+    await host.flush()
+    assert.match(alert(host), message)
+    assert.equal(alert(host).includes(token), false)
+    await host.find(node => node.type === 'button' && node.props.children.includes('Use a different account')).props.onClick()
+    assert.equal(signedOut, true)
+  }
+})
+
+test('resend shares CSRF handling, blocks duplicates and reports an empty 202 as queued', async () => {
+  const response = deferred()
+  let sent = 0
+  const harness = await componentHarness((path, request) => {
+    sent++
+    assert.equal(path, '/api/auth/resend-verification')
+    assert.equal(request.headers['X-Requested-With'], 'NJIT-Course-Checker')
+    assert.equal(request.body, '{}')
+    return response.promise
+  }, { user })
+  const host = await harness.mount(requiredPage, 'default')
+  assert.equal(host.find(node => node.type === 'strong').props.children[0], user.email)
+  const pending = resendButton(host).onClick()
+  await resendButton(host).onClick()
+  await host.flush()
+  assert.equal(sent, 1)
+  assert.equal(resendButton(host).disabled, true)
+  response.resolve(reply(202))
+  await pending
+  await host.flush()
+  assert.match(host.find(node => node.props.role === 'status').props.children.join(''), /Verification email queued/)
+})
+
+test('resend respects both forms of Retry-After and releases the button at the deadline', async () => {
+  const start = Date.parse('2026-01-01T00:00:00Z')
+  for (const header of ['3', new Date(start + 3000).toUTCString()]) {
+    let now = start, tick, calls = 0
+    const harness = await componentHarness(async () => {
+      calls++
+      return reply(429, {}, { 'Retry-After': header })
+    }, { user }, {
+      Date: class extends Date { static now() { return now } },
+      setInterval: callback => { tick = callback },
+      clearInterval: () => { tick = undefined },
+    })
+    const host = await harness.mount(requiredPage, 'default')
+    await resendButton(host).onClick()
+    await host.flush()
+    assert.deepEqual([...resendButton(host).children], ['Resend available in 3s'])
+    assert.equal(resendButton(host).disabled, true)
+    await resendButton(host).onClick()
+    assert.equal(calls, 1)
+    now += 2000
+    tick()
+    await host.flush()
+    assert.deepEqual([...resendButton(host).children], ['Resend available in 1s'])
+    now += 1000
+    tick()
+    await host.flush()
+    assert.equal(resendButton(host).disabled, false)
+    assert.equal(tick, undefined)
+  }
+})
+
+test('a resend conflict refreshes authentication and failures leave the button available', async () => {
+  let refreshes = 0
+  for (const [status, message] of [[409, null], [429, /Too many requests/], [503, /currently unavailable/],
+    [500, /Unable to request/], [null, /Unable to request/]]) {
+    const harness = await componentHarness(async () => {
+      if (status === null) throw new Error('offline')
+      return reply(status, {})
+    }, { user, refresh: () => { refreshes++ } })
+    const host = await harness.mount(requiredPage, 'default')
+    await resendButton(host).onClick()
+    await host.flush()
+    if (message) assert.match(alert(host), message)
+    assert.equal(resendButton(host).disabled, false)
+  }
+  assert.equal(refreshes, 1)
+})

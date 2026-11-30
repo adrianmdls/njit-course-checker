@@ -1,5 +1,5 @@
-import { Link, useNavigate, useLocation } from 'react-router'
-import { useAuth } from '../auth'
+import { Link, useNavigate, useLocation, useOutletContext } from 'react-router'
+import { useAuth, verificationRequiredPath } from '../auth'
 
 import { useState } from 'react'
 import { Eye, EyeOff } from 'lucide-react'
@@ -12,6 +12,7 @@ export default function Login() {
   const { login } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
+  const { link } = useOutletContext()
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
 
@@ -20,8 +21,13 @@ export default function Login() {
     setError('')
     setPending(true)
     try {
-      await login(username, password)
-      navigate('/dashboard', { replace: true })
+      const user = await login(username, password)
+      if (!user) return
+      if (link?.token) {
+        navigate('/verify-email', { replace: true, state: { verification: link.id } })
+      } else {
+        navigate(user.email_verification_required ? verificationRequiredPath : '/dashboard', { replace: true })
+      }
     } catch (failure) { setError(failure.message) }
     finally { setPending(false) }
   }
@@ -33,7 +39,13 @@ export default function Login() {
           Login
         </h1>
 
-        {location.state?.registered && <p role="status">Account created. Please log in.</p>}
+        {location.state?.registered && (
+          <p role="status" className="mb-4">
+            Account created. Please log in.
+            {location.state.verificationEmailQueued && ' Check your inbox for a link to verify your email address.'}
+          </p>
+        )}
+        {link?.token && <p className="mb-4">Log in with the account that received the verification email.</p>}
         <form onSubmit={handleSubmit} className="space-y-6">
           <div>
             <label

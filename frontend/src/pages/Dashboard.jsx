@@ -1,7 +1,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Bookmark, Search, Trash2, Bell } from 'lucide-react'
-import { useAuth } from '../auth'
+import { recoverApplicationAccess, useAuth } from '../auth'
 
 import SearchCourses from '../components/SearchCourses'
 import LastSeen from '../components/LastSeen'
@@ -29,7 +29,7 @@ export default function Dashboard() {
       try {
         const response = await fetch('/api/watchlist', { credentials: 'same-origin', signal: controller.signal })
         if (controller.signal.aborted) return
-        if (response.status === 401) { refresh(); return }
+        if (!response.ok && await recoverApplicationAccess(response, refresh, controller.signal)) return
         if (!response.ok) throw new Error('Watchlist unavailable')
         const data = await response.json()
         if (!Array.isArray(data.sections)) throw new Error('Invalid watchlist response')
@@ -67,7 +67,7 @@ export default function Dashboard() {
         headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'NJIT-Course-Checker' },
         body: JSON.stringify(body),
       })
-      if (response.status === 401) { refresh(); return }
+      if (!response.ok && await recoverApplicationAccess(response, refresh)) return
       let savedPreference
       if (preference) {
         if (!response.ok) throw new Error('Notification preference update failed')

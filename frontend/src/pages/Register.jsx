@@ -27,8 +27,11 @@ export default function Register() {
     setError('')
     setPending(true)
     try {
-      await authRequest('register', { username, email, password })
-      navigate('/login', { state: { registered: true }, replace: true })
+      const result = await authRequest('register', { username, email, password })
+      navigate('/login', {
+        state: { registered: true, verificationEmailQueued: result.verification_email_queued === true },
+        replace: true,
+      })
     } catch (failure) { setError(failure.message) }
     finally { setPending(false) }
   }

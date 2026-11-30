@@ -8,9 +8,21 @@ errors and pending controls prevent duplicate clicks. Status comes from the
 stored section, including Closed/Cancelled/unknown states. Notify saves one
 preference per watch for both section openings and closings. The control shows
 the last saved preference while an update is pending and after a failed request.
-A verified email address is required to receive notifications. See the [root
-guide](../README.md) for Compose setup and [backend guide](../backend/README.md)
-for the API contract.
+When email is enabled, unverified users who sign in land on
+`/verification-required`. The page shows their registered address and lets
+them request a new link or sign out. The resend control follows the API's
+`Retry-After` header when throttled. Verification unlocks the dashboard,
+account, course search, and watchlist. Local development with
+`EMAIL_ENABLED=false` bypasses this requirement.
+
+Open the link from the verification email and confirm on `/verify-email`. The
+page shows the signed-in address and lets you switch accounts. Signed-out users
+return to verification after login. The token stays in memory after the page
+removes it from the URL. Reopen the emailed link if you refresh or leave the
+flow before confirming.
+
+See the [root guide](../README.md) for Compose setup and [backend
+guide](../backend/README.md) for the API contract.
 
 Search requires a term and an explicitly selected department. In Compose,
 `/api/courses/options` lists the configured terms and any departments with
@@ -49,8 +61,25 @@ npm run build
 ```
 
 The build produces `dist/`; the frontend Dockerfile serves it through Nginx.
+The HTML shell revalidates on navigation and content-hashed assets can be cached
+for a year. A tab already running a previous frontend build may need a refresh
+after deployment to load the new code.
 For deterministic search data and real browser/API checks, follow the
 [disposable smoke-test guide](../docs/development/banner-smoke-test.md).
+
+From the repository root, run the Chrome and Mailpit verification test with
+Docker Compose, Node.js 24 or newer, Python 3, and Chrome or Chromium installed.
+Set `CHROME_BIN` if your browser differs from the default macOS Chrome path.
+The test runs the root Compose configuration in a separate project with a
+tmpfs database, synthetic accounts, and the standalone worker. It checks
+the Mailpit preview link in a new Chrome tab, restricted access before
+confirmation, normal access afterward, and delivery of an opted-in course
+availability notification. It also holds a browser document open across a
+frontend rebuild and checks which bundle loads after a refresh.
+
+```sh
+python3 -B tests/integration/test_email_verification_browser.py
+```
 
 The Department combobox filters by code or catalog name and requires an explicit
 option selection. Arrow keys navigate; Enter selects; Escape closes; Tab leaves

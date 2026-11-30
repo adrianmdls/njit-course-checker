@@ -1,7 +1,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Search, BookmarkPlus, Check, ChevronDown } from 'lucide-react'
-import { useAuth } from '../auth'
+import { recoverApplicationAccess, useAuth } from '../auth'
 import departmentNames from '../data/departmentNames'
 import { termLabel } from '../utils/courseFormatting'
 import LastSeen from './LastSeen'
@@ -61,7 +61,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
           credentials: 'same-origin', signal: controller.signal,
         })
         if (controller.signal.aborted) return
-        if (response.status === 401) { refresh(); return }
+        if (!response.ok && await recoverApplicationAccess(response, refresh, controller.signal)) return
         if (!response.ok) throw new Error('Catalog unavailable')
         const data = await response.json()
         if (controller.signal.aborted) return
@@ -100,11 +100,8 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
         credentials: 'same-origin', signal: controller.signal,
       })
       if (controller.signal.aborted || activeRequest.current !== controller) return
-      if (response.status === 401) {
-        // Recheck the session through the existing provider and route guard.
-        refresh()
-        return
-      }
+      if (!response.ok && await recoverApplicationAccess(response, refresh, controller.signal)) return
+      if (controller.signal.aborted || activeRequest.current !== controller) return
       if (!response.ok) {
         setError(response.status === 400
           ? 'Check your search filters. Use a course number such as 280 for the selected department.'
