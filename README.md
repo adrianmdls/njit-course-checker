@@ -3,8 +3,8 @@
 An IT 610 project for checking NJIT course availability. Create an account to
 search for sections by term and department, check seat counts and status, and
 save sections to your watchlist. The Notify toggle saves your preference for
-section openings and closings. Receiving notifications requires a verified
-email address and a delivery worker, which is planned separately.
+section openings and closings. A separate, opt-in worker delivers verification
+and course emails. Receiving course notifications requires a verified address.
 
 ## How it works
 
@@ -70,8 +70,14 @@ up the database and [apply only missing migrations](backend/README.md#database-a
 Keep the MariaDB volume and the checker's `data/` directory. See
 [Operations](docs/operations.md) for service commands, logs, and troubleshooting.
 
+To enable email on a fresh volume, set the email variables before starting
+Compose with the `email` profile. MariaDB provisions the worker account during
+initialization. Existing volumes use a manual migration and provisioning step.
+See the [local email setup](backend/README.md#run-email-locally) and [upgrade instructions](backend/README.md#upgrade-an-existing-local-database).
+
 ## Documentation
 
+- [Local email and Mailpit](backend/README.md#run-email-locally) covers enabling the worker and inspecting delivery.
 - [Backend](backend/README.md) covers the API, database, and configuration.
 - [Frontend](frontend/README.md) covers local React development.
 - The [Banner smoke-test guide](docs/development/banner-smoke-test.md) covers

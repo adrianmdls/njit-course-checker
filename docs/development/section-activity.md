@@ -28,14 +28,12 @@ completeness. Historical activity and status may become stale.
   Inactive watches continue contributing monitoring targets so reappearance can
   be detected. The scheduler, pacing, parser, and request protocol are unchanged.
 
-No email delivery is implemented. A future CLOSED-to-OPEN event must require an
-already active prior observation with explicit CLOSED status followed by explicit
-OPEN status. Disappearance/reappearance alone is not such an event; aggregate
-`status_changes` is not a substitute for per-section notification eligibility.
+Course notifications require two explicit observations on an already active
+section, switching between `CLOSED` and `OPEN`. Omission, reactivation, and the
+aggregate `status_changes` count do not determine email eligibility. See the
+[course notification contract](../../backend/README.md#course-notifications).
 
-The same explicit-observation requirement applies to OPEN-to-CLOSED. Neither
-direction is notification-ready: this safeguard does not distinguish complete
-from incomplete responses. Do not use department completion or aggregate counts
+Do not use department completion or aggregate counts
 as completeness evidence. `DepartmentSyncs.last_synced_at` still records accepted
 work, including empty responses; it does not refresh omitted sections' timestamps.
 Existing false/inactive historical flags are not repaired speculatively. Only a

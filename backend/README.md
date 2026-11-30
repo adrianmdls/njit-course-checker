@@ -191,7 +191,7 @@ To enable verification locally, set `EMAIL_ENABLED=true` and set
 `EMAIL_TOKEN_ENCRYPTION_KEY` to 64 hex characters generated with
 `openssl rand -hex 32`. Enabling verification with a missing or malformed key
 prevents Express from starting. Keep the dedicated key stable across restarts and
-share it with the eventual delivery worker. Apply migration 06 first if the
+share it with the delivery worker. Apply migration 06 first if the
 local volume predates it. Express only needs the feature flag and encryption key
 for email verification.
 
@@ -207,13 +207,15 @@ It replaces the token, cancels and scrubs superseded pending jobs, and queues a
 replacement in one transaction. An existing unverified account without a token
 can request its first issuance through resend.
 
-The outbox stores the AES-256-GCM envelope for the token. The future worker can
-use `decryptVerificationToken(key, payload, userId, dedupeKey)` from
-`src/verification-token.js`, with the key loaded through `readVerificationKey`.
-The recipient address is recorded in `EmailVerificationTokens`. Match the job's
-deduplication key against `verificationJobKey(token_hash)` and check the current
-user email and token expiry before sending. Verification jobs remain queued
-until a delivery worker is added.
+The worker matches the job's deduplication key to the current token issuance,
+checks the recipient and expiry, and verifies the decrypted token against the
+stored SHA-256 digest. Both email versions link to
+`<APP_ORIGIN>/verify-email#token=<base64url-token>`. The fragment stays in the
+browser, outside ordinary HTTP access logs. The subsequent frontend page should
+read and remove the fragment, require the issuing account's session, and submit
+`{"token":"..."}` to `POST /api/auth/verify-email` with the usual CSRF headers.
+Opening the link performs no verification. The verification page is scheduled
+for a later change.
 
 ### Course notifications
 
@@ -222,8 +224,8 @@ With `EMAIL_ENABLED=true`, department sync queues one pending
 a previously active section changes from `CLOSED` to `OPEN` or `OPEN` to
 `CLOSED`. First observations, unchanged or omitted sections, reactivations, and
 transitions involving `CANCELLED` create no jobs. Status updates, revisions, and
-queue inserts commit together. Jobs become
-available immediately and expire after one hour, using MariaDB's UTC clock.
+queue inserts commit together. Jobs become available immediately and expire
+after one hour, using MariaDB's UTC clock.
 
 The payload contains exactly these fields.
 
@@ -248,9 +250,38 @@ commits first, sync skips that watch. If sync commits first, the watch mutation
 cancels the new jobs. Re-enabling only affects future transitions. Accepted jobs
 and jobs for other watches or verification retain their existing state.
 
-The future worker should recheck the pending job, watch ownership and preference,
-the user's verification status, and the recipient fingerprint just before
-sending. An SMTP send already in flight can still complete after an opt-out.
+The worker checks the watch, preference, current verified email fingerprint,
+section activity, status, and revision. A newer observation can make a queued
+job stale before it is sent. Course emails include the watchlist link and a
+reminder that availability may change.
+
+### Email worker
+
+Run `node src/email-worker.js` as a standalone process. It shares the backend
+image and database TLS settings. There is no HTTP listener. A dedicated MariaDB
+connection owns the `njit:email-worker:<DB_NAME>` advisory lock for the life of
+the worker. A second worker exits successfully without consuming jobs. Connection
+or lock loss stops the worker. SIGTERM and SIGINT stop polling and allow up to
+60 seconds for in-flight work and database shutdown.
+
+The worker checks for the oldest due job every five seconds when idle and drains
+additional due jobs sequentially. It records the attempt and schedules a retry
+five minutes later, capped at the job's deadline, before contacting SMTP. Transient
+failures can retry up to three attempts. Permanent failures and exhausted jobs
+fail, and expired or ineligible jobs cancel. An acceptance means the SMTP server
+accepted the message. Terminal writes clear `payload`, set `finished_at`, and only
+apply to pending jobs. The worker logs event names, job IDs, counts, and fixed
+codes without message or recipient data.
+
+At startup and once per minute the worker cancels expired pending jobs, deletes
+expired verification tokens, and deletes terminal jobs at least 14 days old.
+Each cleanup statement handles at most 100 rows per pass. A running worker
+with `EMAIL_ENABLED=false` continues cleanup without consuming attempts.
+
+An opt-out can race with an SMTP send already in flight. A crash or lock loss
+around SMTP acceptance can leave a job pending even if the server accepted it.
+A restarted worker can retry that job if it has time and attempts left, which
+makes duplicate delivery possible.
 
 ### Shared email module
 
@@ -278,47 +309,81 @@ in the sending process's environment.
   It resolves to `{ status: 'verified' }` without sending a message.
 - Both methods resolve to `{ status: 'disabled' }` when email is disabled and
   reject on failure with a sanitized `Error` containing a `code` and a
-  `retryable` boolean. The future worker can use these fields to decide how to
-  handle failed jobs and can keep the same interface if delivery moves to SES.
+  `retryable` boolean. The worker uses these fields to decide whether to retry.
 
-#### Send a local test email
+### Run email locally
 
-From the repository root with the local Compose environment configured, start
-Mailpit and open the inbox at [http://127.0.0.1:8025](http://127.0.0.1:8025).
-The web UI is bound to loopback. SMTP is available at `mailpit:1025` on the
-private `email` network, with relay and forwarding disabled. The example below
-enables email only for a disposable sending container on that network.
+From the repository root, generate two different secrets and set the matching
+entries in your local `.env`. Keep the keys stable across restarts.
 
 ```sh
-docker compose up -d --wait mailpit
-docker compose build backend
-project=$(docker inspect --format '{{ index .Config.Labels "com.docker.compose.project" }}' \
-  "$(docker compose ps -q mailpit)")
-docker run --rm -i --network "${project}_email" \
-  -e APP_ENV=development -e EMAIL_ENABLED=true \
-  -e EMAIL_FROM=course-checker@example.invalid \
-  -e SMTP_HOST=mailpit -e SMTP_PORT=1025 -e SMTP_TLS_MODE=none \
-  "${project}-backend" node <<'NODE'
-const mailer = require('./src/email')();
-(async () => {
-  console.log(await mailer.verify());
-  console.log(await mailer.send({
-    to: 'student@example.invalid',
-    subject: 'Local Mailpit test',
-    text: 'Synthetic course checker email.',
-  }));
-})().catch(error => {
-  console.error(error.code || error.message);
-  process.exitCode = 1;
-});
-NODE
+openssl rand -hex 32 # EMAIL_TOKEN_ENCRYPTION_KEY
+openssl rand -hex 32 # EMAIL_WORKER_DB_PASSWORD
 ```
 
-To run the isolated Mailpit integration test from the repository root:
+Set `EMAIL_ENABLED=true` and keep the Mailpit defaults from `.env.example`.
+On a fresh volume, MariaDB runs `01-schema.sql` and then `02-email-worker.sh`
+to provision the local worker account automatically when a worker password is
+configured. Enabling email requires that password. With email disabled and no
+worker password, a fresh database starts without the worker account.
+Use the [upgrade instructions](#upgrade-an-existing-local-database) for a volume
+that has already been initialized.
 
 ```sh
-python3 -B tests/integration/test_pipeline.py PipelineTests.test_mailpit_capture_and_smtp_outage
+docker compose --profile email up -d --build --wait
+docker compose --profile email logs -f email-worker
+open http://127.0.0.1:8025
 ```
+
+The worker joins private MariaDB and SMTP networks with no published ports.
+Express stays on the app network and receives the shared feature flag and token
+encryption key. Mailpit accepts SMTP at `mailpit:1025`, exposes its inbox on host
+loopback, and keeps relay and forwarding disabled.
+
+To turn delivery off after starting the worker, set `EMAIL_ENABLED=false` and
+run `docker compose --profile email up -d backend email-worker` to recreate both
+services. The disabled worker continues cleanup.
+
+Register a test account at `http://localhost:8080` to see **Verify your NJIT
+Course Checker email**. Sample course subject lines are **NJIT course section
+opened** and **NJIT course section closed**. A sample opening includes
+`Course: CS 100`, `CRN: 12345`, `Status: Open`, `Available seats: 2`, and a link
+to `/dashboard`. The disposable integration test generates all three messages
+using synthetic data and checks what Mailpit received.
+
+```sh
+python3 -B tests/integration/test_pipeline.py PipelineTests.test_mailpit_standalone_worker_delivery
+python3 -B tests/integration/test_local_email_initialization.py
+```
+
+#### Upgrade an existing local database
+
+Set `EMAIL_ENABLED=true` and the two secrets in `.env`. If the worker account
+already exists, use its original database password. Compose maps the host
+`DB_ROOT_PASSWORD` to `MARIADB_ROOT_PASSWORD` inside the `db` container.
+MariaDB skips initialization hooks on existing volumes.
+
+Back up the database and pause writers. Apply migration 06 once if it is
+missing. If the migration was partly applied, inspect the schema before
+resuming. Then run the worker provisioning hook manually and restart the stack.
+
+```sh
+docker compose --profile email stop checker backend email-worker
+docker compose up -d --wait db
+# Run the next command only if migration 06 has not been applied.
+docker compose exec -T db bash -c \
+  'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb --protocol=socket --user=root njit_course_checker' \
+  < database/migrations/06-email-outbox.sql
+docker compose exec -T db bash /docker-entrypoint-initdb.d/02-email-worker.sh
+docker compose --profile email up -d --build --wait
+```
+
+To reapply the grants on an upgraded volume, run the provisioning command
+again. It checks the password before applying grants and leaves the existing
+password intact. If fresh provisioning fails after MariaDB writes its system
+tables, check `docker compose logs db`. Use `docker compose up -d db` if the
+database is stopped. It stays unhealthy until the manual provisioning command
+succeeds.
 
 ## Database and migrations
 
@@ -363,6 +428,16 @@ For a matching schema, the AWS initializer allows `njit_app` to update only
 tables, read and write `EmailVerificationTokens`
 (including consumed-token deletion), and select, insert, and update
 `EmailOutbox`. It still rejects privileges outside the allowlist.
+
+The worker uses `njit_email_worker` with the reviewed
+[worker grants](../database/email-worker-grants.sql). It reads the required
+outbox, token, user, watchlist, section, and course columns, updates only outbox
+delivery fields, and deletes expired tokens and retained jobs. MariaDB grants
+`DELETE` by table, while the worker statements restrict the rows affected. The
+account has no password-hash or session access. For a future AWS rollout,
+provision this identity separately with `REQUIRE SSL`, apply the same grant SQL,
+and supply the worker's own password and `DB_TLS_CA_FILE`. The existing strict
+AWS application initializer continues to provision and validate `njit_app`.
 
 ## Tests
 

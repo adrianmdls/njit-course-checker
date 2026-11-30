@@ -63,6 +63,34 @@ services:
     volumes:
       - ./data:/app/data
 
+  email-worker:
+    profiles: [email]
+    build: ./backend
+    command: [node, src/email-worker.js]
+    init: true
+    restart: on-failure
+    stop_grace_period: 65s
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [email-db, email]
+    environment:
+      APP_ENV: ${APP_ENV:-development}
+      APP_ORIGIN: ${APP_ORIGIN:-http://localhost:8080}
+      DB_HOST: db
+      DB_PORT: 3306
+      DB_NAME: njit_course_checker
+      DB_USER: njit_email_worker
+      DB_PASSWORD: ${EMAIL_WORKER_DB_PASSWORD:-}
+      EMAIL_ENABLED: ${EMAIL_ENABLED:-false}
+      EMAIL_TOKEN_ENCRYPTION_KEY: ${EMAIL_TOKEN_ENCRYPTION_KEY:-}
+      EMAIL_FROM: ${EMAIL_FROM:-course-checker@example.invalid}
+      SMTP_HOST: ${SMTP_HOST:-mailpit}
+      SMTP_PORT: ${SMTP_PORT:-1025}
+      SMTP_TLS_MODE: ${SMTP_TLS_MODE:-none}
+      SMTP_USER: ${SMTP_USER:-}
+      SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+
   mailpit:
     image: axllent/mailpit:v1.34.0
     networks: [email, mailpit-ui]
@@ -73,29 +101,48 @@ services:
     image: mariadb:lts
     container_name: njit-db
     restart: unless-stopped
+    networks: [default, email-db]
+    entrypoint:
+      - bash
+      - -ec
+      - |
+        # Stage a sourceable hook even when a host bind mount reports it as executable.
+        install -m 0644 /opt/njit/02-email-worker.sh /docker-entrypoint-initdb.d/02-email-worker.sh
+        if [ ! -d /var/lib/mysql/mysql ]; then
+          bash /docker-entrypoint-initdb.d/02-email-worker.sh --check-config
+        fi
+        exec /usr/local/bin/docker-entrypoint.sh "$$@"
+      - --
+    command: [mariadbd]
 
     environment:
       MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?Set DB_ROOT_PASSWORD}
       MARIADB_DATABASE: njit_course_checker
       MARIADB_USER: njit_app
       MARIADB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      EMAIL_ENABLED: ${EMAIL_ENABLED:-false}
+      EMAIL_WORKER_DB_PASSWORD: ${EMAIL_WORKER_DB_PASSWORD:-}
       TZ: America/New_York
 
     volumes:
       - mariadb_data:/var/lib/mysql
       - ./database/init/01-schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ./database/init/02-email-worker.sh:/opt/njit/02-email-worker.sh:ro
+      - ./database/email-worker-grants.sql:/opt/njit/email-worker-grants.sql:ro
 
     ports:
       - "127.0.0.1:3307:3306"
 
     healthcheck:
-      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      test: ["CMD-SHELL", "test ! -e /var/lib/mysql/.email-worker-init-incomplete && healthcheck.sh --connect --innodb_initialized"]
       interval: 10s
       timeout: 5s
       retries: 5
       start_period: 30s
 
 networks:
+  email-db:
+    internal: true
   email:
     internal: true
   # A dedicated bridge provides host access to the inbox without joining the app network.

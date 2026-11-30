@@ -5,10 +5,13 @@ services:
     environment:
       MARIADB_ROOT_PASSWORD: integration-only-password
       MARIADB_DATABASE: njit_course_checker
+      EMAIL_WORKER_DB_PASSWORD: &worker-password cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
     tmpfs:
       - /var/lib/mysql
     volumes:
       - ../../database/init/01-schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ../../database/init/02-email-worker.sh:/opt/njit/02-email-worker.sh:ro
+      - ../../database/email-worker-grants.sql:/opt/njit/email-worker-grants.sql:ro
     networks: [database]
     healthcheck:
       test: [CMD, healthcheck.sh, --connect, --innodb_initialized]
@@ -99,6 +102,39 @@ services:
     volumes:
       - ./email-integration.cjs:/app/test/email-integration.cjs:ro
     networks: [email]
+
+  email-worker:
+    profiles: [tools]
+    image: njit-banner-integration-backend
+    command: [node, src/email-worker.js]
+    init: true
+    environment: &worker-env
+      APP_ENV: development
+      APP_ORIGIN: http://localhost:8080
+      DB_HOST: db
+      DB_NAME: njit_course_checker
+      DB_USER: njit_email_worker
+      DB_PASSWORD: *worker-password
+      EMAIL_ENABLED: "true"
+      EMAIL_TOKEN_ENCRYPTION_KEY: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      EMAIL_FROM: course-checker@example.invalid
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_TLS_MODE: none
+    networks: [database, email]
+
+  email-worker-test:
+    profiles: [tools]
+    image: njit-banner-integration-backend
+    command: [node, test/email-worker-integration.cjs]
+    environment:
+      <<: *worker-env
+      DB_USER: root
+      DB_PASSWORD: integration-only-password
+      EMAIL_WORKER_DB_PASSWORD: *worker-password
+    volumes:
+      - ./email-worker-integration.cjs:/app/test/email-worker-integration.cjs:ro
+    networks: [database, email]
 
 networks:
   # Docker does not publish host ports for containers on internal networks only.

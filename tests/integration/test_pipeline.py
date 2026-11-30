@@ -260,6 +260,43 @@ class PipelineTests(unittest.TestCase):
                          {"courses": 1, "sections": 1, "status_changes": 0})
         self.assertEqual(self.sql("SELECT crn FROM Sections"), [{"crn": "12000"}])
 
+    def test_mailpit_standalone_worker_delivery(self):
+        self.command("exec", "-T", "db", "bash", "/opt/njit/02-email-worker.sh")
+        self.command("up", "-d", "--force-recreate", "--wait", "--wait-timeout", "45", "mailpit")
+        self.command("up", "-d", "--force-recreate", "email-worker")
+        try:
+            output = self.command("run", "--rm", "--no-deps", "-T", "email-worker-test")
+            self.assertIn("PASS standalone worker sent verification, opening, and closing", output)
+            contender = self.command("run", "--rm", "--no-deps", "-T", "email-worker")
+            self.assertIn('"event":"email_worker_lock_busy"', contender)
+
+            self.command("stop", "mailpit")
+            self.command("run", "--rm", "--no-deps", "-T", "email-worker-test", "node",
+                         "test/email-worker-integration.cjs", "queue-retry")
+            deadline = time.monotonic() + 20
+            retry = []
+            while time.monotonic() < deadline and not retry:
+                retry = self.sql("SELECT id, attempt_count FROM EmailOutbox WHERE status = 'pending' "
+                                 "AND last_error_code = 'EMAIL_UNAVAILABLE'")
+                if not retry:
+                    time.sleep(0.2)
+            self.assertEqual([row["attempt_count"] for row in retry], [1])
+            self.command("stop", "email-worker")
+            self.command("up", "-d", "--wait", "--wait-timeout", "45", "mailpit")
+            self.sql("UPDATE EmailOutbox SET available_at = UTC_TIMESTAMP(6) WHERE id = ?", [retry[0]["id"]])
+            self.command("up", "-d", "email-worker")
+            output = self.command("run", "--rm", "--no-deps", "-T", "email-worker-test", "node",
+                                  "test/email-worker-integration.cjs", "check-retry")
+            self.assertIn("PASS standalone worker recovered its SMTP retry after a process restart", output)
+        finally:
+            self.command("stop", "email-worker", "mailpit")
+        output = self.command("logs", "--no-color", "email-worker")
+        self.assertEqual(output.count('"event":"email_job_accepted"'), 4)
+        self.assertIn('"event":"email_job_retry"', output)
+        self.assertIn('"event":"email_worker_shutdown_requested"', output)
+        self.assertIn('"event":"email_worker_stopped"', output)
+        self.assertNotRegex(output, r"#token=|https?://|@example\.invalid|ciphertext|<p>|bbbbbbbbbbbbbbbb")
+
     def test_invalid_credentials_reject_get_and_post_without_writes(self):
         self.seed_watchlists()
         before = self.snapshot()
@@ -699,7 +736,8 @@ class PipelineTests(unittest.TestCase):
                    CHECKER_API_URL="http://backend:3000", CHECKER_TERMS='["202710"]')
         env.pop("EMAIL_ENABLED", None)
         env.pop("EMAIL_TOKEN_ENCRYPTION_KEY", None)
-        result = subprocess.run(["docker", "compose", "--env-file", os.devnull, "-f", str(ROOT / "compose.yaml"),
+        env.pop("EMAIL_WORKER_DB_PASSWORD", None)
+        result = subprocess.run(["docker", "compose", "--env-file", os.devnull, "-f", str(ROOT / "compose.yaml"), "--profile", "email",
                                  "config", "--format", "json"], env=env, check=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
         config = json.loads(result.stdout)
@@ -722,6 +760,17 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual({key: value for key, value in backend_env.items() if key.startswith("EMAIL_")},
                          {"EMAIL_ENABLED": "false", "EMAIL_TOKEN_ENCRYPTION_KEY": ""})
         self.assertFalse(any(key.startswith("SMTP_") for key in backend_env))
+        worker = services["email-worker"]
+        self.assertEqual(worker["profiles"], ["email"])
+        self.assertEqual(worker["command"], ["node", "src/email-worker.js"])
+        self.assertEqual(set(worker["networks"]), {"email-db", "email"})
+        self.assertTrue(config["networks"]["email-db"]["internal"])
+        self.assertIn("email-db", services["db"]["networks"])
+        self.assertNotIn("email-db", services["backend"]["networks"])
+        self.assertFalse(worker.get("ports"))
+        self.assertEqual(worker["environment"]["DB_USER"], "njit_email_worker")
+        self.assertEqual(worker["environment"]["EMAIL_ENABLED"], "false")
+        self.assertNotIn("SESSION_SECRET", worker["environment"])
         integration = json.loads(self.command("config", "--format", "json"))["services"]
         for service in (*services.values(), *integration.values()):
             self.assertNotIn("CHECKER_MONITORING_TARGETS", service.get("environment", {}))
