@@ -85,7 +85,7 @@ after signing in.
 
 ## Documentation
 
-- [Local email and Mailpit](backend/README.md#run-email-locally) covers enabling the worker and inspecting delivery.
+- [Email delivery](backend/README.md#run-email-locally) covers Mailpit, external SMTP, and switching providers.
 - [Backend](backend/README.md) covers the API, database, and configuration.
 - [Frontend](frontend/README.md) covers local React development.
 - The [Banner smoke-test guide](docs/development/banner-smoke-test.md) covers

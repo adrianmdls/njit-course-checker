@@ -82,6 +82,66 @@ def run_browser(command, identity, *, timeout, terminate_grace=2):
         return subprocess.CompletedProcess(command, helper.returncode, output.decode(errors="replace"))
 
 
+class ApplicationComposeEmailTests(unittest.TestCase):
+    @staticmethod
+    def render(*options, smtp=None):
+        env = dict(PATH=os.environ["PATH"], DB_PASSWORD="fixture-only-db",
+                   DB_ROOT_PASSWORD="fixture-only-root", SESSION_SECRET="fixture-only-session-secret",
+                   CHECKER_TERMS='["202710"]', EMAIL_ENABLED="true",
+                   EMAIL_TOKEN_ENCRYPTION_KEY="b" * 64, EMAIL_WORKER_DB_PASSWORD="c" * 64)
+        result = subprocess.run(
+            ["docker", "compose", "--env-file", os.devnull, "-f", str(ROOT / "compose.yaml"),
+             "--profile", "email", *options, "config", "--format", "json"],
+            env={**env, **(smtp or {})}, check=True, capture_output=True, text=True, timeout=30,
+        )
+        return json.loads(result.stdout)
+
+    def test_mailpit_and_external_smtp_topologies(self):
+        local = self.render()
+        local_worker = local["services"]["email-worker"]
+        local_smtp = {"EMAIL_FROM": "course-checker@example.invalid", "SMTP_HOST": "mailpit",
+                      "SMTP_PORT": "1025", "SMTP_TLS_MODE": "none", "SMTP_USER": "", "SMTP_PASSWORD": ""}
+        self.assertEqual(set(local_worker["networks"]), {"email-db", "email"})
+        self.assertNotIn("email-egress", local["networks"])
+        self.assertTrue(local["networks"]["email-db"]["internal"])
+        self.assertTrue(local["networks"]["email"]["internal"])
+        self.assertIn("email-db", local["services"]["db"]["networks"])
+        self.assertEqual(local_worker["depends_on"]["db"]["condition"], "service_healthy")
+        self.assertEqual(local_worker["environment"]["DB_USER"], "njit_email_worker")
+        self.assertFalse(local_worker.get("ports"))
+        self.assertIn("mailpit", local["services"])
+        self.assertEqual({key: local_worker["environment"][key] for key in local_smtp}, local_smtp)
+        for name, service in local["services"].items():
+            if name != "email-worker":
+                self.assertTrue(local_smtp.keys().isdisjoint(service.get("environment", {})))
+
+        override = ("-f", str(ROOT / "compose.smtp.yaml"))
+        for host, user in (("smtp.gmail.com", "fixture@example.invalid"),
+                           ("email-smtp.us-east-1.amazonaws.com", "fixture-ses-user")):
+            with self.subTest(host=host):
+                smtp = {"EMAIL_FROM": "fixture@example.invalid", "SMTP_HOST": host,
+                        "SMTP_PORT": "587", "SMTP_TLS_MODE": "starttls",
+                        "SMTP_USER": user, "SMTP_PASSWORD": "fixture-only-smtp-password"}
+                external = self.render(*override, smtp=smtp)
+                services = external["services"]
+                worker = services["email-worker"]
+                self.assertEqual(set(services), set(local["services"]) - {"mailpit"})
+                for name in set(services) - {"email-worker"}:
+                    self.assertEqual(services[name], local["services"][name])
+                    self.assertTrue(smtp.keys().isdisjoint(services[name].get("environment", {})))
+                self.assertEqual(set(worker["networks"]), {"email-db", "email", "email-egress"})
+                self.assertEqual(worker["depends_on"], local_worker["depends_on"])
+                self.assertEqual(worker["environment"], {**local_worker["environment"], **smtp})
+                self.assertFalse(worker.get("ports"))
+                self.assertEqual(external["networks"]["email-db"], local["networks"]["email-db"])
+                bridge = external["networks"]["email-egress"]
+                self.assertEqual(bridge["driver"], "bridge")
+                self.assertFalse(bridge.get("internal"))
+
+        optional_mailpit = self.render(*override, "--profile", "mailpit")["services"]["mailpit"]
+        self.assertEqual(optional_mailpit, {**local["services"]["mailpit"], "profiles": ["mailpit"]})
+
+
 class PipelineTests(unittest.TestCase):
     @classmethod
     def command(cls, *args, input=None):

@@ -353,8 +353,8 @@ encryption key. Mailpit accepts SMTP at `mailpit:1025`, exposes its inbox on hos
 loopback, and keeps relay and forwarding disabled.
 
 To turn delivery off after starting the worker, set `EMAIL_ENABLED=false` and
-run `docker compose --profile email up -d backend email-worker` to recreate both
-services. The disabled worker continues cleanup.
+rerun the startup command for your current SMTP mode. The disabled worker
+continues cleanup.
 
 Register a test account at `http://localhost:8080` to see **Verify your NJIT
 Course Checker email**. Sample course subject lines are **NJIT course section
@@ -366,6 +366,82 @@ using synthetic data and checks what Mailpit received.
 ```sh
 python3 -B tests/integration/test_pipeline.py PipelineTests.test_mailpit_standalone_worker_delivery
 python3 -B tests/integration/test_local_email_initialization.py
+```
+
+#### Use external SMTP
+
+Keep `EMAIL_ENABLED=true` and the same token encryption key and worker database
+password. For Gmail, set these values in your private `.env`.
+
+```dotenv
+EMAIL_FROM=<dedicated Gmail address>
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_TLS_MODE=starttls
+SMTP_USER=<dedicated Gmail address>
+SMTP_PASSWORD=<Gmail app password>
+```
+
+For Amazon SES, use the regional SMTP endpoint and regional SMTP credentials
+with the same port and TLS mode. Set `EMAIL_FROM` to an address covered by a
+verified SES identity in that region. The SES sandbox limits delivery to
+verified recipients and the mailbox simulator. [Gmail SMTP settings](https://knowledge.workspace.google.com/admin/gmail/send-email-from-a-printer-scanner-or-app) · [Amazon SES SMTP settings](https://docs.aws.amazon.com/ses/latest/dg/send-using-smtp-programmatically.html) · [Amazon SES verified identities](https://docs.aws.amazon.com/ses/latest/dg/verify-addresses-and-domains.html)
+
+```sh
+docker compose -f compose.yaml -f compose.smtp.yaml --profile email up -d --build --wait
+```
+
+The override adds the `email-egress` bridge to the worker and leaves Mailpit
+inactive unless the `mailpit` profile is enabled or Mailpit is explicitly
+targeted. The bridge permits general internet connectivity. It applies no SMTP
+destination or port filtering. The worker still reaches MariaDB over `email-db`
+and has no published ports. Only the worker receives SMTP credentials. Keep
+`.env` private and use dummy credentials when sharing rendered Compose config.
+
+To check the external connection before starting the worker, run the mailer's
+`verify()` method in a one-off container. It checks DNS, TLS, and authentication
+without processing the outbox or sending a message.
+
+```sh
+docker compose -f compose.yaml -f compose.smtp.yaml --profile email \
+  run --rm --no-deps --build -T email-worker node -e '
+    Promise.resolve().then(() => require("./src/email")().verify())
+      .then(({ status }) => {
+        console.log(status);
+        if (status !== "verified") process.exitCode = 1;
+      })
+      .catch(error => {
+        console.error(error.code ?? "EMAIL_CONFIGURATION_ERROR");
+        process.exitCode = 1;
+      });'
+```
+
+#### Switch providers
+
+Before switching a shared database, pause the worker and review pending outbox
+jobs. Eligible pending jobs, including scheduled retries, can be delivered by
+the newly configured provider. Jobs queued during the switch follow the same
+rule. Use a fresh disposable database for a delivery smoke test.
+
+To switch from Mailpit to external SMTP, stop the current worker and Mailpit
+first. Apply the external SMTP values above, then start with the override.
+
+```sh
+docker compose --profile email stop email-worker mailpit
+# Set the external SMTP values in .env.
+docker compose -f compose.yaml -f compose.smtp.yaml --profile email up -d --build --wait
+```
+
+To switch back, stop the worker using the external Compose configuration.
+Restore `EMAIL_FROM=course-checker@example.invalid`, `SMTP_HOST=mailpit`,
+`SMTP_PORT=1025`, `SMTP_TLS_MODE=none`, empty `SMTP_USER` and `SMTP_PASSWORD`,
+and `APP_ENV=development`. Restart with the base file. The recreated worker
+loses its attachment to `email-egress`.
+
+```sh
+docker compose -f compose.yaml -f compose.smtp.yaml --profile email stop email-worker
+# Restore the Mailpit values in .env and clear any shell overrides for them.
+docker compose --profile email up -d --build --wait
 ```
 
 #### Upgrade an existing local database

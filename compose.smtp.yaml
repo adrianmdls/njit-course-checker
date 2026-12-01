@@ -1,0 +1,10 @@
+services:
+  email-worker:
+    networks: [email-egress]
+
+  mailpit:
+    profiles: [mailpit]
+
+networks:
+  email-egress:
+    driver: bridge
