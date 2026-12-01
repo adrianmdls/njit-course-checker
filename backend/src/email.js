@@ -1,18 +1,6 @@
 const { isIP } = require('node:net');
 const nodemailer = require('nodemailer');
-
-const dnsLabel = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/i;
-const localPart = /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*$/i;
-
-function isHostname(value) {
-  return typeof value === 'string' && value.length <= 253 && value.split('.').every(label => dnsLabel.test(label));
-}
-
-function isMailbox(value) {
-  if (typeof value !== 'string' || value.length > 254) return false;
-  const [local, domain, extra] = value.split('@');
-  return extra === undefined && local.length <= 64 && localPart.test(local) && isHostname(domain);
-}
+const { isHostname, isMailbox } = require('./mailbox');
 
 function readConfig(env) {
   const enabled = env.EMAIL_ENABLED ?? 'false';

@@ -13,7 +13,9 @@ from pathlib import Path
 
 import requests
 
-from src.checker_api import get_monitoring_targets, submit_department_snapshot
+from src.checker_api import (
+    CheckerOperationalError, checker_api_configuration, get_monitoring_targets, submit_department_snapshot,
+)
 from src.njit_scraper import get_sections, parse_all_sections
 
 
@@ -67,6 +69,7 @@ def configuration():
                    or not code[0].isalpha() or code != code.upper() or len(code) > 10 for code in departments)
             or len(set(departments)) != len(departments)):
         raise ValueError("Invalid department allowlist.")
+    checker_api_configuration()
     return terms, delay, departments
 
 
@@ -153,6 +156,14 @@ class ScheduledChecker:
         # yet announced its slot. All gate state is accessed under the condition.
         return self.regular_pending or (self.regular_loop_active and self.clock.time() >= self.regular_due)
 
+    def fail_operation(self, error):
+        with self.banner_gate:
+            if not self.failed:
+                logger.error("Checker operational failure: %s", error)
+            self.failed = True
+            self.stop.set()
+            self.banner_gate.notify_all()
+
     def synchronize(self, pair, kind):
         while not self.stop.is_set():
             with self.banner_gate:
@@ -191,6 +202,8 @@ class ScheduledChecker:
                 sections = parse_all_sections(data)
                 counts = submit_department_snapshot(subject, term, sections)
                 logger.info("%s %s %s: synchronized %s sections", kind, subject, term, counts["sections"])
+            except CheckerOperationalError as error:
+                self.fail_operation(error)
             except (requests.RequestException, ValueError, KeyError, TypeError) as error:
                 logger.error("%s synchronization failed for %s %s: %s", kind, *pair, error)
             finally:
@@ -212,10 +225,10 @@ class ScheduledChecker:
                     if self.stop.is_set():
                         return
                     self.synchronize((subject, term), kind)
-                if not self.stop.is_set():
-                    # Expected per-term failures are handled by synchronize;
-                    # interruptions/crashes never reach this completion write.
-                    self.cursor.complete(slot)
+                with self.banner_gate:
+                    if not self.stop.is_set():
+                        # Transient failures still count as handled terms.
+                        self.cursor.complete(slot)
             finally:
                 with self.banner_gate:
                     self.regular_pending = False
@@ -223,6 +236,9 @@ class ScheduledChecker:
         else:
             try:
                 pairs = self.watched_pairs()
+            except CheckerOperationalError as error:
+                self.fail_operation(error)
+                return
             except (requests.RequestException, ValueError, KeyError, TypeError) as error:
                 logger.error("Could not load watched targets: %s", error)
                 return

@@ -1,5 +1,6 @@
 import { Link, useNavigate, useLocation, useOutletContext } from 'react-router'
-import { useAuth, verificationRequiredPath } from '../auth'
+import { useAuth } from '../auth'
+import { authDestination } from '../authNavigation'
 
 import { useState } from 'react'
 import { Eye, EyeOff } from 'lucide-react'
@@ -12,7 +13,7 @@ export default function Login() {
   const { login } = useAuth()
   const navigate = useNavigate()
   const location = useLocation()
-  const { link } = useOutletContext()
+  const { link, linkProblem, returnTo } = useOutletContext()
   const [error, setError] = useState('')
   const [pending, setPending] = useState(false)
 
@@ -24,9 +25,11 @@ export default function Login() {
       const user = await login(username, password)
       if (!user) return
       if (link?.token) {
-        navigate('/verify-email', { replace: true, state: { verification: link.id } })
+        navigate('/verify-email', { replace: true, state: { verification: link.id, returnTo } })
       } else {
-        navigate(user.email_verification_required ? verificationRequiredPath : '/dashboard', { replace: true })
+        navigate(authDestination(user, returnTo), {
+          replace: true, state: user.email_verification_required ? { returnTo } : undefined,
+        })
       }
     } catch (failure) { setError(failure.message) }
     finally { setPending(false) }
@@ -42,10 +45,13 @@ export default function Login() {
         {location.state?.registered && (
           <p role="status" className="mb-4">
             Account created. Please log in.
-            {location.state.verificationEmailQueued && ' Check your inbox for a link to verify your email address.'}
+            {location.state.verificationEmailQueued && (location.state.emailDeliveryDelayed
+              ? ' Your verification email was queued. Delivery is delayed. If the link expires before it arrives, log in and request another.'
+              : ' Check your inbox for a link to verify your email address.')}
           </p>
         )}
         {link?.token && <p className="mb-4">Log in with the account that received the verification email.</p>}
+        {linkProblem === 'expired' && <p role="status" className="mb-4">Your verification session expired. Reopen the latest email or log in to request a new link.</p>}
         <form onSubmit={handleSubmit} className="space-y-6">
           <div>
             <label

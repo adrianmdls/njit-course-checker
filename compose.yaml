@@ -3,6 +3,7 @@ services:
     build: ./backend
     restart: unless-stopped
     init: true
+    networks: [default, email-health]
     depends_on:
       db:
         condition: service_healthy
@@ -14,6 +15,7 @@ services:
       SEARCH_TERMS: ${CHECKER_TERMS:?Set CHECKER_TERMS to a JSON array of one or two terms}
       EMAIL_ENABLED: ${EMAIL_ENABLED:-false}
       EMAIL_TOKEN_ENCRYPTION_KEY: ${EMAIL_TOKEN_ENCRYPTION_KEY:-}
+      EMAIL_WORKER_HEALTH_URL: http://email-worker:3001/health
       PORT: 3000
       DB_HOST: db
       DB_PORT: 3306
@@ -73,7 +75,7 @@ services:
     depends_on:
       db:
         condition: service_healthy
-    networks: [email-db, email]
+    networks: [email-db, email, email-health]
     environment:
       APP_ENV: ${APP_ENV:-development}
       APP_ORIGIN: ${APP_ORIGIN:-http://localhost:8080}
@@ -90,6 +92,13 @@ services:
       SMTP_TLS_MODE: ${SMTP_TLS_MODE:-none}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASSWORD: ${SMTP_PASSWORD:-}
+      EMAIL_WORKER_HEALTH_HOST: 0.0.0.0
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3001/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   mailpit:
     image: axllent/mailpit:v1.34.0
@@ -141,6 +150,8 @@ services:
       start_period: 30s
 
 networks:
+  email-health:
+    internal: true
   email-db:
     internal: true
   email:

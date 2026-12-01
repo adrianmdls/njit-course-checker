@@ -1,16 +1,19 @@
 const express = require('express');
-const pool = require('./db');
 const createAuth = require('./auth');
 const createDepartmentSync = require('./department-sync');
 const createCourses = require('./courses');
 const createWatchlist = require('./watchlist');
+const createReadiness = require('./readiness');
 
 async function main() {
+  const pool = require('./db');
+  const readiness = createReadiness(pool);
+  await readiness.checkDatabase();
   const app = express();
   app.disable('x-powered-by');
   // Exactly one trusted hop: Nginx. Backend has no published host port.
   app.set('trust proxy', 1);
-  const auth = await createAuth(pool);
+  const auth = await createAuth(pool, readiness);
   app.use('/api/auth', auth.router);
   app.use('/api/courses', createCourses(pool, auth));
   app.use('/api/watchlist', createWatchlist(pool, auth));
@@ -24,6 +27,10 @@ async function main() {
       console.error('Database health check failed:', error.code || 'UNKNOWN');
       res.status(503).json({ status: 'error', database: 'unavailable' });
     }
+  });
+  app.get('/api/ready', async (req, res) => {
+    const body = await readiness.snapshot();
+    res.set('Cache-Control', 'no-store').status(body.status === 'ready' ? 200 : 503).json(body);
   });
 
   app.use((req, res) => res.status(404).json({ error: 'Not found' }));

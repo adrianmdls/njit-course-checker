@@ -5,10 +5,17 @@ const argon2 = require('argon2');
 const { rateLimit } = require('express-rate-limit');
 const crypto = require('node:crypto');
 const { readVerificationKey } = require('./verification-token');
-const { issueVerification, verifyEmail, resendVerification } = require('./email-verification');
+const { issueVerification, verifyEmail, queueVerification, readVerificationCooldown } = require('./email-verification');
+const { normalizeMailbox } = require('./mailbox');
 const withTransaction = require('./db-transaction');
 
 class RegistrationConflict extends Error {}
+
+const mailboxError = 'Enter a single email address like name@example.com. Use up to 254 characters, with no more than 64 before the @.';
+
+function fieldError(res, status, fields) {
+  return res.status(status).json({ error: 'Check the highlighted fields', fields });
+}
 
 async function insertUser(db, username, email, hash) {
   try {
@@ -21,7 +28,7 @@ async function insertUser(db, username, email, hash) {
   }
 }
 
-module.exports = async function createAuth(pool) {
+module.exports = async function createAuth(pool, { emailDeliveryReady = async () => true } = {}) {
   const production = process.env.APP_ENV === 'production';
   if (!['development', 'production'].includes(process.env.APP_ENV)) throw new Error('Set APP_ENV');
   const origin = new URL(process.env.APP_ORIGIN).origin;
@@ -64,7 +71,8 @@ module.exports = async function createAuth(pool) {
   // Run before session access and expensive password hashing.
   router.use('/login', limiter(10, 15 * 60 * 1000));
   router.use('/register', limiter(5, 60 * 60 * 1000));
-  router.post('/resend-verification', limiter(10, 60 * 1000));
+  const verificationMailLimit = limiter(10, 60 * 1000);
+  router.post(['/resend-verification', '/change-email'], verificationMailLimit);
   router.use(express.json({ limit: '8kb' }));
   const sessionOptions = { name: cookieName, secret: process.env.SESSION_SECRET, store,
     resave: false, saveUninitialized: false, rolling: true, cookie };
@@ -82,6 +90,14 @@ module.exports = async function createAuth(pool) {
     email_verified: Boolean(user.email_verified),
     email_verification_required: Boolean(verificationKey && !user.email_verified),
   });
+  async function sessionUser(user) {
+    return user.email_verification_required
+      ? { ...user, verification_cooldown_ms: await readVerificationCooldown(pool, user.id), ...await deliveryHint() }
+      : user;
+  }
+  async function deliveryHint() {
+    return verificationKey && !await emailDeliveryReady() ? { email_delivery_delayed: true } : {};
+  }
   const hashOptions = { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 };
   const dummyHash = await argon2.hash(crypto.randomBytes(32), hashOptions);
   const changeSession = (req, method) => new Promise((resolve, reject) => {
@@ -103,6 +119,12 @@ module.exports = async function createAuth(pool) {
     req.user = safeUser(users[0]);
     next();
   }
+  function requireAccount(req, res, next) {
+    if (req.get('X-Expected-User-Id') !== String(req.user.id)) {
+      return res.status(409).json({ error: 'The signed-in account has changed', code: 'ACCOUNT_CHANGED' });
+    }
+    next();
+  }
   // Application routers use this gate. Verification routes use requireSession.
   function requireAuth(req, res, next) {
     return requireSession(req, res, () => {
@@ -114,13 +136,17 @@ module.exports = async function createAuth(pool) {
   }
   router.post('/register', async (req, res) => {
     const { username, email, password } = req.body || {};
-    if (typeof username !== 'string' || !/^[A-Za-z0-9_]{3,50}$/.test(username) ||
-        typeof email !== 'string' || email.trim().length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
-        typeof password !== 'string' || [...password].length < 15 || [...password].length > 128) {
-      return res.status(400).json({ error: 'Use a 3–50 character username (letters, numbers, underscores), a valid email, and a 15–128 character password.' });
+    const address = normalizeMailbox(email);
+    const errors = {};
+    if (typeof username !== 'string' || !/^[A-Za-z0-9_]{3,50}$/.test(username)) {
+      errors.username = 'Use 3–50 letters, digits, or underscores.';
     }
+    if (!address) errors.email = mailboxError;
+    if (typeof password !== 'string' || [...password].length < 15 || [...password].length > 128) {
+      errors.password = 'Use 15–128 characters.';
+    }
+    if (Object.keys(errors).length) return fieldError(res, 400, errors);
     const hash = await argon2.hash(password, hashOptions);
-    const address = email.trim().toLowerCase();
     try {
       if (verificationKey) {
         await withTransaction(pool, async connection => {
@@ -137,27 +163,46 @@ module.exports = async function createAuth(pool) {
     res.status(201).json({
       message: 'Account created. Please log in.',
       verification_email_queued: Boolean(verificationKey),
+      ...await deliveryHint(),
     });
   });
   function requireVerificationEnabled(req, res, next) {
     if (!verificationKey) return res.status(503).json({ error: 'Email verification is unavailable' });
     next();
   }
-  router.post('/verify-email', requireSession, requireVerificationEnabled, async (req, res) => {
+  router.post('/verify-email', requireSession, requireVerificationEnabled, requireAccount, async (req, res) => {
     if (!await verifyEmail(pool, req.user.id, req.body?.token)) {
       return res.status(400).json({ error: 'Invalid or expired verification token' });
     }
     res.sendStatus(204);
   });
-  router.post('/resend-verification', requireSession, requireVerificationEnabled, async (req, res) => {
-    const result = await resendVerification(pool, verificationKey, req.user.id);
+  async function sendVerification(req, res, replacementEmail) {
+    const result = await queueVerification(pool, verificationKey, req.user.id, replacementEmail);
     if (result.status === 'unavailable') {
       return res.status(409).json({ error: 'Unable to request email verification' });
     }
     if (result.status === 'cooldown') {
       return res.set('Retry-After', String(result.retryAfter)).status(429).json({ error: 'Too many attempts; try again later' });
     }
-    res.status(202).end();
+    if (result.status === 'invalid') {
+      return res.status(400).json({ error: 'Correct your email address before requesting a new link.', code: 'INVALID_STORED_EMAIL' });
+    }
+    if (result.status === 'unchanged') {
+      return fieldError(res, 400, { email: 'Enter a different email address, or use the resend button for your current address.' });
+    }
+    if (result.status === 'duplicate') {
+      return fieldError(res, 409, { email: 'This email address is already in use.' });
+    }
+    res.status(202).json({ verification_cooldown_ms: result.cooldownMs });
+  }
+  router.post('/resend-verification', requireSession, requireVerificationEnabled, requireAccount, (req, res) => {
+    return sendVerification(req, res);
+  });
+  router.post('/change-email', requireSession, requireVerificationEnabled, requireAccount, (req, res) => {
+    if (req.user.email_verified) return res.status(409).json({ error: 'Unable to request email verification' });
+    const address = normalizeMailbox(req.body?.email);
+    if (!address) return fieldError(res, 400, { email: mailboxError });
+    return sendVerification(req, res, address);
   });
   router.post('/login', async (req, res) => {
     const { identifier, password } = req.body || {};
@@ -170,20 +215,21 @@ module.exports = async function createAuth(pool) {
     const user = users[0];
     const valid = await argon2.verify(user?.password_hash || dummyHash, password);
     if (!user || !valid) return res.status(401).json({ error: 'Invalid username/email or password' });
+    delete user.password_hash;
+    const authenticatedUser = await sessionUser(safeUser(user));
     await changeSession(req, 'regenerate');
     req.session.userId = user.id;
     req.session.authenticatedAt = Date.now();
     await changeSession(req, 'save');
-    delete user.password_hash;
-    res.json({ user: safeUser(user) });
+    res.json({ user: authenticatedUser });
   });
-  router.post('/logout', async (req, res) => {
+  router.post('/logout', requireSession, requireAccount, async (req, res) => {
     await changeSession(req, 'destroy');
     res.clearCookie(cookieName, { httpOnly: true, sameSite: 'lax', secure: production, path: '/' });
     res.sendStatus(204);
   });
-  router.get('/me', requireSession, (req, res) => res.json({ user: req.user }));
-  return { router, sessionMiddleware, requireAuth, requireMutation, async close() {
+  router.get('/me', requireSession, async (req, res) => res.json({ user: await sessionUser(req.user) }));
+  return { router, sessionMiddleware, requireAuth, requireMutation, requireAccount, async close() {
     clearInterval(cleanup);
     await store.close();
   } };

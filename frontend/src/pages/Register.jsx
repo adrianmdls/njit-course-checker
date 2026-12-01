@@ -12,27 +12,35 @@ export default function Register() {
   const [showPassword, setShowPassword] = useState(false)
   const [showConfirmPassword, setShowConfirmPassword] = useState(false)
   const [error, setError] = useState('')
+  const [fieldErrors, setFieldErrors] = useState({})
 
   const navigate = useNavigate()
   const [pending, setPending] = useState(false)
 
   async function handleSubmit(event) {
     event.preventDefault()
+    setError('')
+    setFieldErrors({})
 
     if (password !== confirmPassword) {
-      setError('Passwords do not match.')
+      setFieldErrors({ confirmPassword: 'Passwords do not match.' })
       return
     }
 
-    setError('')
     setPending(true)
     try {
       const result = await authRequest('register', { username, email, password })
       navigate('/login', {
-        state: { registered: true, verificationEmailQueued: result.verification_email_queued === true },
+        state: {
+          registered: true, verificationEmailQueued: result.verification_email_queued === true,
+          emailDeliveryDelayed: result.email_delivery_delayed === true,
+        },
         replace: true,
       })
-    } catch (failure) { setError(failure.message) }
+    } catch (failure) {
+      if (failure.fields) setFieldErrors(failure.fields)
+      else setError(failure.message)
+    }
     finally { setPending(false) }
   }
 
@@ -43,14 +51,15 @@ export default function Register() {
           Register
         </h1>
 
-        <form onSubmit={handleSubmit} className="space-y-5">
+        <form onSubmit={handleSubmit} noValidate className="space-y-5">
           <div>
             <label htmlFor="register-username" className="mb-2 block font-semibold text-[#0B1733]">
               Username
             </label>
             <input
               id="register-username"
-              aria-describedby="register-username-help"
+              aria-describedby={fieldErrors.username ? 'register-username-help register-username-error' : 'register-username-help'}
+              aria-invalid={Boolean(fieldErrors.username)}
               type="text"
               autoComplete="username"
               placeholder="Enter your username"
@@ -62,6 +71,7 @@ export default function Register() {
             <p id="register-username-help" className="mt-1 text-xs text-slate-500">
               3–50 characters; letters, numbers, and underscores only.
             </p>
+            {fieldErrors.username && <p id="register-username-error" role="alert" className="mt-1 text-sm text-red-600">{fieldErrors.username}</p>}
           </div>
 
           <div>
@@ -70,6 +80,8 @@ export default function Register() {
             </label>
             <input
               id="register-email"
+              aria-describedby={fieldErrors.email ? 'register-email-error' : undefined}
+              aria-invalid={Boolean(fieldErrors.email)}
               type="email"
               autoComplete="email"
               placeholder="Enter your email"
@@ -78,6 +90,7 @@ export default function Register() {
               required
               className="w-full rounded-md border border-slate-300 px-4 py-3 outline-none focus:border-red-600 focus:ring-2 focus:ring-red-100"
             />
+            {fieldErrors.email && <p id="register-email-error" role="alert" className="mt-1 text-sm text-red-600">{fieldErrors.email}</p>}
           </div>
 
           <div>
@@ -87,7 +100,8 @@ export default function Register() {
             <div className="relative">
               <input
                 id="register-password"
-                aria-describedby="register-password-help"
+                aria-describedby={fieldErrors.password ? 'register-password-help register-password-error' : 'register-password-help'}
+                aria-invalid={Boolean(fieldErrors.password)}
                 type={showPassword ? 'text' : 'password'}
                 autoComplete="new-password"
                 placeholder="Enter your password"
@@ -106,8 +120,9 @@ export default function Register() {
               </button>
             </div>
             <p id="register-password-help" className="mt-1 text-xs text-slate-500">
-              At least 15 characters.
+              15–128 characters.
             </p>
+            {fieldErrors.password && <p id="register-password-error" role="alert" className="mt-1 text-sm text-red-600">{fieldErrors.password}</p>}
           </div>
 
           <div>
@@ -117,6 +132,8 @@ export default function Register() {
             <div className="relative">
               <input
                 id="register-confirm"
+                aria-describedby={fieldErrors.confirmPassword ? 'register-confirm-error' : undefined}
+                aria-invalid={Boolean(fieldErrors.confirmPassword)}
                 type={showConfirmPassword ? 'text' : 'password'}
                 autoComplete="new-password"
                 placeholder="Confirm your password"
@@ -134,6 +151,7 @@ export default function Register() {
                 {showConfirmPassword ? <EyeOff size={22} /> : <Eye size={22} />}
               </button>
             </div>
+            {fieldErrors.confirmPassword && <p id="register-confirm-error" role="alert" className="mt-1 text-sm text-red-600">{fieldErrors.confirmPassword}</p>}
           </div>
 
           {error && (

@@ -1,7 +1,7 @@
 
-import { useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Search, BookmarkPlus, Check, ChevronDown } from 'lucide-react'
-import { recoverApplicationAccess, useAuth } from '../auth'
+import { recoverApplicationAccess, sessionFetch, useAuth } from '../auth'
 import departmentNames from '../data/departmentNames'
 import { termLabel } from '../utils/courseFormatting'
 import LastSeen from './LastSeen'
@@ -19,7 +19,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
   const [term, setTerm] = useState('')
   const [options, setOptions] = useState(null)
   const [optionsError, setOptionsError] = useState('')
-  const [optionsAttempt, setOptionsAttempt] = useState(0)
+  const [optionsLoading, setOptionsLoading] = useState(true)
   const [department, setDepartment] = useState('')
   const [departmentText, setDepartmentText] = useState('')
   const [departmentOpen, setDepartmentOpen] = useState(false)
@@ -36,8 +36,8 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
   const activeRequest = useRef(null)
+  const optionsRequest = useRef(null)
   const selection = useRef({ term, department })
-  selection.current = { term, department }
   const selectedTerm = options?.terms.find(entry => entry.code === term)
   const departments = selectedTerm?.departments ?? []
   const canSearch = Boolean(selectedTerm) && departments.includes(department)
@@ -48,43 +48,77 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
     normalizeDepartment(departmentLabel(code)).includes(normalizeDepartment(departmentText)))
 
   useEffect(() => {
+    selection.current = { term, department }
+  }, [term, department])
+
+  useEffect(() => {
     if (departmentOpen && activeDepartment >= 0) {
       departmentList.current?.children[activeDepartment]?.scrollIntoView({ block: 'nearest' })
     }
   }, [departmentOpen, activeDepartment])
 
-  useEffect(() => {
+  const clearSearch = useCallback(() => {
+    activeRequest.current?.abort()
+    activeRequest.current = null
+    setResults(null)
+    setSubmittedFilters(null)
+    setPagination({ limit: 50, offset: 0, total: 0 })
+    setLoading(false)
+    setError('')
+  }, [])
+
+  const loadOptions = useCallback(async () => {
+    if (optionsRequest.current) return
     const controller = new AbortController()
-    async function loadOptions() {
-      try {
-        const response = await fetch('/api/courses/options', {
-          credentials: 'same-origin', signal: controller.signal,
-        })
-        if (controller.signal.aborted) return
-        if (!response.ok && await recoverApplicationAccess(response, refresh, controller.signal)) return
-        if (!response.ok) throw new Error('Catalog unavailable')
-        const data = await response.json()
-        if (controller.signal.aborted) return
-        const current = selection.current
-        const nextTerm = data.terms.find(entry => entry.code === current.term) ?? data.terms[0]
-        if (nextTerm?.code !== current.term || !nextTerm?.departments.includes(current.department)) {
-          clearSearch()
-          setDepartment('')
-          setDepartmentText('')
-          setDepartmentOpen(false)
-          setActiveDepartment(-1)
-        }
-        setOptions(data)
-        setTerm(nextTerm?.code ?? '')
-      } catch {
-        if (!controller.signal.aborted) setOptionsError('Unable to load available terms and departments. Please retry.')
+    optionsRequest.current = controller
+    try {
+      const response = await sessionFetch('/api/courses/options', {
+        credentials: 'same-origin', signal: controller.signal,
+      })
+      if (controller.signal.aborted) return
+      if (!response.ok && await recoverApplicationAccess(response, refresh, controller.signal)) return
+      if (!response.ok) throw new Error('Catalog unavailable')
+      const data = await response.json()
+      if (controller.signal.aborted) return
+      const current = selection.current
+      const nextTerm = data.terms.find(entry => entry.code === current.term) ?? data.terms[0]
+      if (nextTerm?.code !== current.term || !nextTerm?.departments.includes(current.department)) {
+        clearSearch()
+        setDepartment('')
+        setDepartmentText('')
+        setDepartmentOpen(false)
+        setActiveDepartment(-1)
+      }
+      setOptionsError('')
+      setOptions(data)
+      setTerm(nextTerm?.code ?? '')
+    } catch {
+      if (!controller.signal.aborted) setOptionsError('Unable to load available terms and departments. Please retry.')
+    } finally {
+      if (optionsRequest.current === controller) {
+        optionsRequest.current = null
+        setOptionsLoading(false)
       }
     }
+  }, [clearSearch, refresh])
+
+  useEffect(() => {
+    // eslint-disable-next-line react/set-state-in-effect -- Catalog state settles after the request.
     loadOptions()
-    return () => controller.abort()
-  }, [refresh, optionsAttempt])
+    return () => {
+      optionsRequest.current?.abort()
+      optionsRequest.current = null
+    }
+  }, [loadOptions])
 
   useEffect(() => () => activeRequest.current?.abort(), [])
+
+  function refreshOptions() {
+    if (optionsRequest.current) return
+    setOptionsError('')
+    setOptionsLoading(true)
+    return loadOptions()
+  }
 
   async function search(filters, offset) {
     activeRequest.current?.abort()
@@ -96,7 +130,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
 
     try {
       const params = new URLSearchParams({ ...filters, limit: '50', offset: String(offset) })
-      const response = await fetch(`/api/courses?${params}`, {
+      const response = await sessionFetch(`/api/courses?${params}`, {
         credentials: 'same-origin', signal: controller.signal,
       })
       if (controller.signal.aborted || activeRequest.current !== controller) return
@@ -119,16 +153,6 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
     } finally {
       if (!controller.signal.aborted && activeRequest.current === controller) setLoading(false)
     }
-  }
-
-  function clearSearch() {
-    activeRequest.current?.abort()
-    activeRequest.current = null
-    setResults(null)
-    setSubmittedFilters(null)
-    setPagination({ limit: 50, offset: 0, total: 0 })
-    setLoading(false)
-    setError('')
   }
 
   function chooseDepartment(code) {
@@ -167,6 +191,10 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
               onChange={(event) => {
                 const code = event.target.value
                 if (code === term) return
+                optionsRequest.current?.abort()
+                optionsRequest.current = null
+                setOptionsLoading(false)
+                setOptionsError('')
                 clearSearch()
                 setTerm(code)
                 const available = options?.terms.find(entry => entry.code === code)?.departments ?? []
@@ -177,7 +205,8 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
               }}
               className={`${filterControlClass} appearance-none pr-12`}
             >
-              {!options?.terms.length && <option value="">{options ? 'No local terms available' : 'Loading terms…'}</option>}
+              {!options?.terms.length && <option value="">{optionsLoading ? 'Loading terms…'
+                : optionsError ? 'Terms unavailable' : 'No local terms available'}</option>}
               {options?.terms.map(entry => <option key={entry.code} value={entry.code}>{termLabel(entry.code)}</option>)}
             </select>
             <FilterChevron />
@@ -335,15 +364,18 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
         </button>
       </form>
 
-      {!options && !optionsError && <p role="status" className="mt-6 text-slate-500">Loading available terms and departments…</p>}
-      {optionsError && (
+      {optionsLoading && <p role="status" className="mt-6 text-slate-500">{options
+        ? 'Refreshing catalog…' : 'Loading available terms and departments…'}</p>}
+      {optionsError && <p role="alert" className="mt-6 text-red-600">{optionsError}</p>}
+      {!optionsLoading && !optionsError && options?.terms.length === 0 && <p role="status" className="mt-6 text-slate-500">No searchable local catalog data is available. No active sections are currently stored.</p>}
+      {!optionsLoading && !optionsError && selectedTerm && !departments.length && <p role="status" className="mt-6 text-slate-500">No searchable departments are available for {termLabel(term)} yet. Course data must be synchronized before searching this term.</p>}
+      {(optionsError || (options && !departments.length)) && (
         <div className="mt-6">
-          <p role="alert" className="text-red-600">{optionsError}</p>
-          <button type="button" onClick={() => { setOptionsError(''); setOptionsAttempt(attempt => attempt + 1) }} className="mt-2 cursor-pointer rounded-md border border-slate-300 px-4 py-2 font-semibold">Retry catalog options</button>
+          <button type="button" disabled={optionsLoading} onClick={refreshOptions}
+            className="cursor-pointer rounded-md border border-slate-300 px-4 py-2 font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+          >{options ? 'Refresh catalog' : 'Retry catalog options'}</button>
         </div>
       )}
-      {options?.terms.length === 0 && <p role="status" className="mt-6 text-slate-500">No searchable local catalog data is available. No active sections are currently stored.</p>}
-      {selectedTerm && !departments.length && <p role="status" className="mt-6 text-slate-500">No searchable departments are available for {termLabel(term)} yet. Course data must be synchronized before searching this term.</p>}
       {loading && <p role="status" className="mt-6 text-slate-500">Loading course sections…</p>}
       {error && <p role="alert" className="mt-6 text-red-600">{error}</p>}
       {departments.length > 0 && results === null && !loading && !error && (

@@ -76,6 +76,7 @@ test('MariaDB auth cookies survive reordered restoration/login responses and ret
         return fetch(`${origin}/api/${path}`, options);
       };
       const login = cookie => request('auth/login', cookie, { identifier: credentials.username, password: credentials.password });
+      const accountHeaders = { 'X-Expected-User-Id': '1' };
       const sessions = async () => (await pool.query('SELECT session_id, expires, data FROM sessions'))[0];
       const jar = new CookieJar();
 
@@ -170,7 +171,7 @@ test('MariaDB auth cookies survive reordered restoration/login responses and ret
         const delayed = userRead();
         const restoration = request('auth/me', oldCookie);
         await delayed.entered;
-        const logout = jar.accept(await request('auth/logout', oldCookie, {}));
+        const logout = jar.accept(await request('auth/logout', oldCookie, {}, accountHeaders));
         assert.equal(logout.status, 204);
         assert.equal(jar.cookie, '');
         delayed.release();
@@ -181,8 +182,26 @@ test('MariaDB auth cookies survive reordered restoration/login responses and ret
         assert.equal((await request('auth/me', oldCookie)).status, 401);
       });
 
+      await t.test('logout from a stale page leaves the current account signed in', async () => {
+        const first = jar.accept(await login());
+        const { user: firstUser } = await first.json();
+        const second = { username: 'new_account', email: 'other@example.invalid', password: credentials.password };
+        assert.equal((await request('auth/register', jar.cookie, second)).status, 201);
+        const switched = jar.accept(await request('auth/login', jar.cookie, { identifier: second.username, password: second.password }));
+        const { user: secondUser } = await switched.json();
+        assert.notEqual(firstUser.id, secondUser.id);
+        for (const headers of [{}, { 'X-Expected-User-Id': String(firstUser.id) }]) {
+          const response = jar.accept(await request('auth/logout', jar.cookie, {}, headers));
+          assert.equal(response.status, 409);
+          assert.equal((await response.json()).code, 'ACCOUNT_CHANGED');
+          assert.equal((await (await request('auth/me', jar.cookie)).json()).user.id, secondUser.id);
+        }
+        assert.equal((await request('auth/logout', '', {}, accountHeaders)).status, 401);
+        assert.equal(jar.accept(await request('auth/logout', jar.cookie, {}, { 'X-Expected-User-Id': String(secondUser.id) })).status, 204);
+      });
+
       await t.test('idle and absolute expiration still reject old sessions', async () => {
-        jar.accept(await login());
+        await jar.accept(await login()).json();
         await pool.query('UPDATE sessions SET expires=1');
         const idle = await request('auth/me', jar.cookie);
         assert.equal(idle.status, 401);

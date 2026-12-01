@@ -14,7 +14,7 @@ export const reply = (status, data, headers = {}) => ({
 })
 const same = (a, b) => a && b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
 
-export async function componentHarness(fetch, auth = { refresh() {} }, globals = {}, router = {}) {
+export async function componentHarness(fetch, auth = { user: { id: 1 }, refresh() {} }, globals = {}, router = {}) {
   let active
   const element = (type, props, ...children) => ({ type, props: { ...props, children: children.flat(Infinity) } })
   const hooks = {
@@ -46,7 +46,11 @@ export async function componentHarness(fetch, auth = { refresh() {} }, globals =
       }
     },
   }
-  const context = vm.createContext({ fetch, AbortController, URLSearchParams, element, setTimeout, clearTimeout, setInterval, clearInterval, ...globals })
+  const context = vm.createContext({
+    fetch, AbortController, URLSearchParams, element, React: { Fragment: 'Fragment' },
+    setTimeout, clearTimeout, setInterval, clearInterval,
+    window: Object.assign(new EventTarget(), { crypto: globalThis.crypto }), document: new EventTarget(), ...globals,
+  })
   const modules = new Map()
   function synthetic(name, values) {
     const module = new vm.SyntheticModule(Object.keys(values), function () {
@@ -55,12 +59,17 @@ export async function componentHarness(fetch, auth = { refresh() {} }, globals =
     modules.set(name, module)
   }
   synthetic('react', hooks)
-  synthetic('react-router', { Link: 'Link', Navigate: 'Navigate', Outlet: 'Outlet', ...router })
+  synthetic('react-router', {
+    Link: 'Link', Navigate: 'Navigate', Outlet: 'Outlet',
+    useNavigate: () => () => { throw new Error('Unexpected navigation') },
+    useLocation: () => ({ pathname: '/', search: '', hash: '' }), ...router,
+  })
   synthetic('lucide-react', { Search: 'Search', BookmarkPlus: 'BookmarkPlus', Check: 'Check', Bookmark: 'Bookmark', Trash2: 'Trash2', Info: 'Info', Bell: 'Bell', ChevronDown: 'ChevronDown', Clock: 'Clock' })
   async function load(name) {
     if (modules.has(name)) return modules.get(name)
     const file = new URL(name === '../data/departmentNames' ? '../src/data/departmentNames.js'
       : name === '../auth' ? '../src/auth.jsx'
+      : ['../authNavigation', './authNavigation'].includes(name) ? '../src/authNavigation.js'
       : name === '../components/SearchCourses' ? '../src/components/SearchCourses.jsx'
       : ['../components/LastSeen', './LastSeen'].includes(name) ? '../src/components/LastSeen.jsx'
       : ['../components/CourseAvailabilityInfo', './CourseAvailabilityInfo'].includes(name) ? '../src/components/CourseAvailabilityInfo.jsx'

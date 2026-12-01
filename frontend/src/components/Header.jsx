@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { useAuth, verificationRequiredPath } from '../auth'
+import { useAuth } from '../auth'
+import { authDestination, readReturnTo } from '../authNavigation'
 import { Link, useLocation } from 'react-router'
 import { House, UserRound, LogOut } from 'lucide-react'
 
@@ -31,7 +32,8 @@ export default function Header() {
     <header className="border-b border-slate-200 bg-white">
       <div className="mx-auto flex min-h-20 max-w-[1800px] flex-col items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:flex-row lg:px-12">
         <Link
-          to={verificationRequired ? verificationRequiredPath : '/login'}
+          to={authDestination(user)}
+          state={verificationRequired ? { returnTo: readReturnTo(location.state?.returnTo) } : undefined}
           className="text-center text-xl font-bold text-[#0B1733] sm:text-2xl lg:text-3xl"
         >
           <span className="text-[#D60000]">NJIT</span>{' '}

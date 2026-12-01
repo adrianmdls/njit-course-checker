@@ -435,3 +435,99 @@ for (const removed of ['term','department']) {
     host.unmount()
   })
 }
+
+async function emptyCatalog() {
+  const catalog = { terms: [{ code: '202695', departments: [] }, { code: '202710', departments: [] }] }
+  const requests = []
+  const harness = await componentHarness((url, options) => {
+    assert.equal(url, '/api/courses/options')
+    const request = { signal: options.signal, ...deferred() }
+    requests.push(request)
+    return request.promise
+  })
+  const mount = () => harness.mount('../src/components/SearchCourses.jsx', 'default', { courses: [], pendingId: null })
+  const host = await mount()
+  requests[0].resolve(reply(200, catalog))
+  await host.flush()
+  return { catalog, requests, host, mount }
+}
+
+test('refreshing an empty selected term enables departments, preserves filters and blocks repeated requests', async () => {
+  const { catalog, requests, host } = await emptyCatalog()
+  await select(host, 'search-term', '202710')
+  for (const [id, value] of [['search-number', '100'], ['search-status', 'OPEN'], ['search-sort', 'crn'], ['search-order', 'desc']]) {
+    await select(host, id, value)
+  }
+  const click = button(host, 'Refresh catalog').props.onClick
+  const pending = click()
+  await click()
+  await host.flush()
+  assert.equal(requests.length, 2)
+  assert.equal(button(host, 'Refresh catalog').props.disabled, true)
+  assert.ok(host.find(node => node.props.role === 'status' && node.props.children.includes('Refreshing catalog…')))
+  assert.equal(field(host, 'search-department').props.disabled, true)
+  requests[1].resolve(reply(200, { terms: [catalog.terms[0], { code: '202710', departments: ['CS'] }] }))
+  await pending
+  await host.flush()
+  assert.equal(field(host, 'search-term').props.value, '202710')
+  assert.equal(field(host, 'search-department').props.disabled, false)
+  for (const [id, value] of [['search-number', '100'], ['search-status', 'OPEN'], ['search-sort', 'crn'], ['search-order', 'desc']]) {
+    assert.equal(field(host, id).props.value, value)
+  }
+  assert.equal(button(host, 'Search Courses').props.disabled, true)
+  await select(host, 'search-department', 'CS')
+  assert.equal(button(host, 'Search Courses').props.disabled, false)
+  host.unmount()
+})
+
+test('an unsuccessful refresh shows a retryable error and an empty response restores the empty state', async () => {
+  const { catalog, requests, host } = await emptyCatalog()
+  const failed = button(host, 'Refresh catalog').props.onClick()
+  requests[1].resolve(reply(503))
+  await failed
+  await host.flush()
+  assert.match(host.find(node => node.props.role === 'alert').props.children.join(''), /Unable to load/)
+  assert.equal(button(host, 'Refresh catalog').props.disabled, false)
+  const retried = button(host, 'Refresh catalog').props.onClick()
+  requests[2].resolve(reply(200, catalog))
+  await retried
+  await host.flush()
+  assert.ok(host.find(node => node.props.role === 'status' && node.props.children.join('').includes('No searchable departments')))
+  assert.equal(button(host, 'Refresh catalog').props.disabled, false)
+  host.unmount()
+})
+
+test('switching terms aborts refresh and ignores an obsolete response already parsing', async () => {
+  const { catalog, requests, host } = await emptyCatalog()
+  const body = deferred()
+  const obsolete = button(host, 'Refresh catalog').props.onClick()
+  requests[1].resolve({ ok: true, json: () => body.promise })
+  await host.flush()
+  await select(host, 'search-term', '202710')
+  assert.equal(requests[1].signal.aborted, true)
+  const current = button(host, 'Refresh catalog').props.onClick()
+  body.resolve({ terms: [{ code: '202695', departments: ['IT'] }] })
+  await obsolete
+  await host.flush()
+  assert.equal(field(host, 'search-term').props.value, '202710')
+  assert.equal(button(host, 'Refresh catalog').props.disabled, true)
+  requests[2].resolve(reply(200, { terms: [catalog.terms[0], { code: '202710', departments: ['CS'] }] }))
+  await current
+  await host.flush()
+  assert.equal(field(host, 'search-department').props.disabled, false)
+  host.unmount()
+})
+
+test('the account-keyed search unmount aborts catalog refresh and ignores its late response', async () => {
+  const { catalog, requests, host, mount } = await emptyCatalog()
+  const obsolete = button(host, 'Refresh catalog').props.onClick()
+  host.unmount()
+  const other = await mount()
+  requests[2].resolve(reply(200, catalog))
+  requests[1].resolve(reply(200, { terms: [{ code: '202695', departments: ['IT'] }] }))
+  await obsolete
+  await other.flush()
+  assert.equal(requests[1].signal.aborted, true)
+  assert.equal(field(other, 'search-department').props.disabled, true)
+  other.unmount()
+})

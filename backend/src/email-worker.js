@@ -2,6 +2,8 @@ const { setTimeout: delay } = require('node:timers/promises');
 const createMailer = require('./email');
 const { readVerificationKey } = require('./verification-token');
 const { readOrigin, prepareMessage } = require('./email-messages');
+const { DatabaseReadinessError, validateWorkerDatabase } = require('./db-readiness');
+const { createWorkerHealth, startWorkerHealthServer } = require('./email-worker-health');
 
 const maxAttempts = 3;
 const smtpCodes = new Set([
@@ -69,6 +71,7 @@ async function processJob(execute, job, settings, signal, log) {
   try { outcome = await settings.mailer.send(message); } catch (failure) { error = failure; }
   if (signal.aborted && signal.reason === lockLost) throw lockLost;
   await requireLock(execute, settings.lockName);
+  settings.health?.observeSend(outcome, error);
   if (outcome?.status === 'accepted') return finish(execute, job, 'accepted', null, log);
 
   const known = smtpCodes.has(error?.code);
@@ -97,6 +100,7 @@ async function runWorker(pool, settings, { signal, pollMs = 5000, log = logEvent
     if (lock.acquired === 0) { log('email_worker_lock_busy'); return; }
     if (lock.acquired !== 1) throw lockLost;
     acquired = true;
+    await validateWorkerDatabase(execute);
     log('email_worker_started', { email_enabled: settings.enabled });
 
     let nextCleanup = 0;
@@ -107,6 +111,7 @@ async function runWorker(pool, settings, { signal, pollMs = 5000, log = logEvent
         await cleanup(execute, log);
         nextCleanup = performance.now() + 60000;
       }
+      if (!stop.aborted) await settings.health?.poll(execute);
       if (settings.enabled && !stop.aborted) {
         const job = await nextJob(execute);
         if (job && !stop.aborted) {
@@ -122,9 +127,14 @@ async function runWorker(pool, settings, { signal, pollMs = 5000, log = logEvent
     if (lost.signal.aborted) throw lockLost;
   } catch (error) {
     if (error === lockLost) lost.abort(lockLost);
-    log('email_worker_database_error', { code: lost.signal.aborted ? 'DATABASE_LOCK_LOST' : 'DATABASE_OPERATION_FAILED' });
+    if (!connection) log('email_worker_database_error', {
+      code: 'DATABASE_CONNECTION_FAILED',
+      message: 'Check MariaDB connectivity, TLS, and the worker database credentials.',
+    });
+    else log('email_worker_database_error', { code: lost.signal.aborted ? 'DATABASE_LOCK_LOST' : 'DATABASE_OPERATION_FAILED' });
     throw error;
   } finally {
+    settings.health?.stop();
     if (connection) {
       if (acquired && !lost.signal.aborted) {
         try { await execute('SELECT RELEASE_LOCK(?)', [settings.lockName]); }
@@ -141,9 +151,11 @@ async function runWorker(pool, settings, { signal, pollMs = 5000, log = logEvent
 async function main() {
   const controller = new AbortController();
   let deadline;
+  let health;
   const shutdown = () => {
     if (controller.signal.aborted) return;
     logEvent('email_worker_shutdown_requested');
+    health?.stop();
     deadline = setTimeout(() => {
       logEvent('email_worker_shutdown_timeout');
       process.exit(1);
@@ -152,19 +164,28 @@ async function main() {
   };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
-  let pool;
+  let pool, healthServer;
   try {
     const env = process.env;
     const key = readVerificationKey(env);
     const origin = key ? readOrigin(env) : null;
     const mailer = createMailer(env);
     pool = require('./db');
-    await runWorker(pool, { key, origin, mailer, enabled: Boolean(key), lockName: `njit:email-worker:${env.DB_NAME}` },
+    health = createWorkerHealth(Boolean(key), mailer, logEvent);
+    healthServer = await startWorkerHealthServer(health, env);
+    await runWorker(pool, { key, origin, mailer, health, enabled: Boolean(key), lockName: `njit:email-worker:${env.DB_NAME}` },
       { signal: controller.signal });
-  } catch {
-    if (!pool) logEvent('email_worker_configuration_error');
+  } catch (error) {
+    if (!pool) logEvent('email_worker_configuration_error', {
+      message: 'Check email, SMTP, application origin, and worker database configuration.',
+    });
+    else if (!healthServer) logEvent('email_worker_health_listener_error', {
+      message: 'Check EMAIL_WORKER_HEALTH_HOST and EMAIL_WORKER_HEALTH_PORT.',
+    });
+    else if (error instanceof DatabaseReadinessError) logEvent('email_worker_database_validation_error', { message: error.message });
     process.exitCode = 1;
   } finally {
+    if (healthServer) await new Promise(resolve => healthServer.close(resolve));
     try { if (pool) await pool.end(); }
     catch { logEvent('email_worker_database_error', { code: 'DATABASE_CLOSE_FAILED' }); process.exitCode = 1; }
     clearTimeout(deadline);

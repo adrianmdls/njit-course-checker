@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 import requests
 
 from src import checker
+from src.checker_api import CheckerAccessError, CheckerConfigurationError
 
 TERMS = ['202690', '202710']
 COUNTS = {'courses': 0, 'sections': 0, 'status_changes': 0}
@@ -199,6 +200,32 @@ class ScheduledCheckerTests(unittest.TestCase):
         restarted.run_slot('regular', 1800)
         self.assertEqual([call.args for call in self.fetch.call_args_list][-2:], [('IT', term) for term in TERMS])
         self.assertEqual(json.loads(self.path.read_text()), {'next_subject': 'CS', 'last_slot': 1800})
+
+    def test_configuration_and_access_failures_stop_scheduling_and_preserve_persisted_cursor(self):
+        self.scheduler.cursor.complete(0)
+        original = self.path.read_bytes()
+        self.at(1800)
+        for kind, stage, error in [
+            ('regular', self.targets, CheckerConfigurationError('Set CHECKER_API_URL')),
+            ('regular', self.submit, CheckerAccessError('Access rejected (HTTP 403)')),
+            ('watched', self.targets, CheckerAccessError('Access rejected (HTTP 401)')),
+        ]:
+            with self.subTest(kind=kind, error=error):
+                scheduler = self.make_scheduler()
+                self.fetch.reset_mock()
+                previous = stage.side_effect
+                stage.side_effect = error
+                try:
+                    with self.assertLogs(checker.logger) as logs:
+                        scheduler.run_slot(kind, 1800 if kind == 'regular' else 2100)
+                finally:
+                    stage.side_effect = previous
+                self.assertTrue(scheduler.failed)
+                self.assertTrue(scheduler.stop.is_set())
+                self.assertIn('Checker operational failure', logs.output[0])
+                self.assertEqual(self.path.read_bytes(), original)
+                self.assertEqual(scheduler.cursor.next_subject, 'IT')
+                self.assertEqual(self.fetch.call_count, 1 if stage is self.submit else 0)
 
     def test_corrupt_cursor_is_preserved_and_failed_completion_keeps_old_cursor(self):
         self.path.write_text('{')
@@ -606,6 +633,30 @@ class ScheduledCheckerTests(unittest.TestCase):
                 self.assertEqual(checker.main(), 1)
         self.fetch.assert_not_called()
 
+    def test_startup_rejects_invalid_api_config_before_creating_workers_or_touching_cursor(self):
+        self.path.write_text('existing rotation state')
+        for settings, setting in [
+            ({"CHECKER_API_URL": "http://backend"}, "CHECKER_API_TOKEN"),
+            ({"CHECKER_API_URL": "http://backend", "CHECKER_API_TOKEN": " "}, "CHECKER_API_TOKEN"),
+            ({"CHECKER_API_URL": "https://user:private-fixture@backend",
+              "CHECKER_API_TOKEN": "private-fixture"}, "CHECKER_API_URL"),
+            ({"CHECKER_API_TOKEN": "private-fixture"}, "CHECKER_API_URL"),
+        ]:
+            with (
+                self.subTest(setting=setting),
+                patch.dict(os.environ, {"CHECKER_TERMS": json.dumps(TERMS), **settings}, clear=True),
+                patch.object(checker, 'LOG_FILE', self.path.parent / 'checker.log'),
+                patch.object(checker, 'setup_logging'),
+                patch.object(checker.threading, 'Thread') as worker,
+                self.assertLogs(checker.logger) as logs,
+            ):
+                self.assertEqual(checker.main(), 1)
+                worker.assert_not_called()
+                self.assertIn(setting, logs.output[0])
+                self.assertNotIn('private-fixture', logs.output[0])
+                self.assertEqual(self.path.read_text(), 'existing rotation state')
+        self.fetch.assert_not_called()
+
     def test_logging_defaults_to_the_compose_file_and_can_use_stderr(self):
         log_file = self.path.parent / 'data' / 'checker.log'
         with patch.object(checker, 'LOG_FILE', log_file), \
@@ -632,7 +683,8 @@ class ScheduledCheckerTests(unittest.TestCase):
                                                                        'BANNER_REQUEST_DELAY': delay}, clear=True):
                 with self.assertRaisesRegex(ValueError, 'BANNER_REQUEST_DELAY'):
                     checker.configuration()
-        with patch.dict(os.environ, {'CHECKER_TERMS': json.dumps(TERMS), 'BANNER_REQUEST_DELAY': '7.5'}, clear=True):
+        with patch.dict(os.environ, {'CHECKER_TERMS': json.dumps(TERMS), 'BANNER_REQUEST_DELAY': '7.5',
+                                    'CHECKER_API_URL': 'http://backend:3000', 'CHECKER_API_TOKEN': 'fixture-token'}, clear=True):
             terms, delay, departments = checker.configuration()
             self.assertEqual((terms, delay), (TERMS, 7.5))
             self.assertEqual(len(departments), 82)

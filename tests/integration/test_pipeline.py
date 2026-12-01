@@ -101,7 +101,12 @@ class ApplicationComposeEmailTests(unittest.TestCase):
         local_worker = local["services"]["email-worker"]
         local_smtp = {"EMAIL_FROM": "course-checker@example.invalid", "SMTP_HOST": "mailpit",
                       "SMTP_PORT": "1025", "SMTP_TLS_MODE": "none", "SMTP_USER": "", "SMTP_PASSWORD": ""}
-        self.assertEqual(set(local_worker["networks"]), {"email-db", "email"})
+        self.assertEqual(set(local_worker["networks"]), {"email-db", "email", "email-health"})
+        self.assertEqual(set(local["services"]["backend"]["networks"]), {"default", "email-health"})
+        self.assertTrue(local["networks"]["email-health"]["internal"])
+        self.assertEqual(local["services"]["backend"]["environment"]["EMAIL_WORKER_HEALTH_URL"],
+                         "http://email-worker:3001/health")
+        self.assertIn("healthcheck", local_worker)
         self.assertNotIn("email-egress", local["networks"])
         self.assertTrue(local["networks"]["email-db"]["internal"])
         self.assertTrue(local["networks"]["email"]["internal"])
@@ -129,7 +134,7 @@ class ApplicationComposeEmailTests(unittest.TestCase):
                 for name in set(services) - {"email-worker"}:
                     self.assertEqual(services[name], local["services"][name])
                     self.assertTrue(smtp.keys().isdisjoint(services[name].get("environment", {})))
-                self.assertEqual(set(worker["networks"]), {"email-db", "email", "email-egress"})
+                self.assertEqual(set(worker["networks"]), {"email-db", "email", "email-health", "email-egress"})
                 self.assertEqual(worker["depends_on"], local_worker["depends_on"])
                 self.assertEqual(worker["environment"], {**local_worker["environment"], **smtp})
                 self.assertFalse(worker.get("ports"))
@@ -364,6 +369,20 @@ class PipelineTests(unittest.TestCase):
                               ("submit", {"subject": "IT", "term": "202795"})):
             result = self.probe(mode, invalid_token=True, **options)
             self.assertIn("HTTP 401", result["error"])
+        self.assertEqual(self.snapshot(), before)
+
+    def test_scheduler_preserves_rotation_when_checker_api_configuration_fails(self):
+        before = self.snapshot()
+        for overrides, diagnostic in [
+            ({"invalid_token": True}, "HTTP 401"),
+            ({"api_url": "http://backend:invalid"}, "CHECKER_API_URL"),
+        ]:
+            result = self.probe("scheduled", departments=["IT", "CS"], terms=["202710", "202795"], **overrides)
+            self.assertTrue(result["failed"], result)
+            self.assertEqual((result["next_subject"], result["last_slot"]), ("IT", -1))
+            self.assertEqual(result["banner_calls"], [])
+            self.assertEqual(result["submit_attempts"], [])
+            self.assertIn(diagnostic, result["errors"][0])
         self.assertEqual(self.snapshot(), before)
 
     def test_ingestion_request_limits_through_actual_nginx(self):
@@ -818,12 +837,18 @@ class PipelineTests(unittest.TestCase):
                          [("127.0.0.1", "8025", 8025)])
         self.assertFalse(mailpit.get("environment"))
         self.assertEqual({key: value for key, value in backend_env.items() if key.startswith("EMAIL_")},
-                         {"EMAIL_ENABLED": "false", "EMAIL_TOKEN_ENCRYPTION_KEY": ""})
+                         {"EMAIL_ENABLED": "false", "EMAIL_TOKEN_ENCRYPTION_KEY": "",
+                          "EMAIL_WORKER_HEALTH_URL": "http://email-worker:3001/health"})
         self.assertFalse(any(key.startswith("SMTP_") for key in backend_env))
         worker = services["email-worker"]
         self.assertEqual(worker["profiles"], ["email"])
         self.assertEqual(worker["command"], ["node", "src/email-worker.js"])
-        self.assertEqual(set(worker["networks"]), {"email-db", "email"})
+        self.assertEqual(set(worker["networks"]), {"email-db", "email", "email-health"})
+        self.assertEqual(set(services["backend"]["networks"]), {"default", "email-health"})
+        self.assertTrue(config["networks"]["email-health"]["internal"])
+        self.assertEqual({name for name, service in services.items() if "email-health" in service.get("networks", {})},
+                         {"backend", "email-worker"})
+        self.assertIn("healthcheck", worker)
         self.assertTrue(config["networks"]["email-db"]["internal"])
         self.assertIn("email-db", services["db"]["networks"])
         self.assertNotIn("email-db", services["backend"]["networks"])
