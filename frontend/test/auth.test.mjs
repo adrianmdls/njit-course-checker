@@ -1,6 +1,15 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { componentHarness, deferred, reply } from './component-harness.mjs'
+import { readReturnTo } from '../src/authNavigation.js'
+
+test('post-authentication destinations stay on registered application pages', () => {
+  assert.equal(readReturnTo('/account?view=profile#settings'), '/account?view=profile#settings')
+  assert.equal(readReturnTo('/dashboard/'), '/dashboard/')
+  for (const target of ['//example.invalid/account', 'https://example.invalid/account', '/login', '/verify-email', '/account/other', '/account\\evil']) {
+    assert.equal(readReturnTo(target), undefined)
+  }
+})
 
 const user = { id: 1, username: 'watcher', email_verification_required: false }
 

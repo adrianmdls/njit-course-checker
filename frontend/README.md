@@ -17,9 +17,11 @@ account, course search, and watchlist. Local development with
 
 Open the link from the verification email and confirm on `/verify-email`. The
 page shows the signed-in address and lets you switch accounts. Signed-out users
-return to verification after login. The token stays in memory after the page
-removes it from the URL. Reopen the emailed link if you refresh or leave the
-flow before confirming.
+return to verification after login. The page removes the token from the URL and
+keeps it in the tab's session storage for up to 15 minutes so login and
+confirmation can survive a refresh. Reopen the latest emailed link if the
+continuation expires or you leave the flow. After confirmation the app opens
+the requested protected page or the dashboard.
 
 See the [root guide](../README.md) for Compose setup and [backend
 guide](../backend/README.md) for the API contract.

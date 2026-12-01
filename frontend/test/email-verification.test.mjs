@@ -29,7 +29,7 @@ test('the manual verification check shows pending and still-unverified status', 
   host.unmount()
 })
 
-async function verification(fetch, { link = { token, id: 'flow' }, auth = { user }, clearLink = () => {} } = {}) {
+async function verification(fetch, { link = { token, id: 'flow', expiresAt: Date.now() + 60000 }, auth = { user }, clearLink = () => {} } = {}) {
   const harness = await componentHarness(fetch, auth, {}, { useOutletContext: () => ({ link, clearLink }) })
   return harness.mount(verify, 'default')
 }
@@ -45,22 +45,24 @@ test('fragment token must be canonical and the fragment is replaced with only a 
       useNavigate: () => (path, options) => {
         assert.equal(path, '/verify-email')
         assert.equal(options.replace, true)
-        assert.equal(JSON.stringify(options.state), '{"verification":"link"}')
+        assert.equal(options.state.verification !== undefined, expected !== null)
+        assert.equal(options.state.invalidVerification, expected === null)
+        assert.equal(JSON.stringify(options.state).includes(token), false)
         location = { pathname: path, hash: '', key: 'clean-url', state: options.state }
       },
     })
     const host = await harness.mount('../src/layouts/VerificationFlow.jsx', 'default')
+    host.render()
     await host.flush()
-    assert.equal(host.tree.props.context.link.token, expected)
+    assert.equal(host.tree.props.context.link?.token ?? null, expected)
     host.unmount()
   }
 })
 
 test('missing or malformed links have an explanation and make no request', async () => {
-  for (const [link, message] of [[null, /missing its token/], [{ token: null }, /malformed/]]) {
-    const host = await verification(assert.fail, { link })
-    assert.match(alert(host), message)
-  }
+  const host = await verification(assert.fail, { link: null, auth: { user: null } })
+  assert.match(alert(host), /missing its token/)
+  assert.equal(host.find(node => node.type === 'Link').props.to, '/login')
 })
 
 test('signed-out users with a link are sent to login with the flow ID', async () => {
@@ -73,6 +75,10 @@ test('signed-out users with a link are sent to login with the flow ID', async ()
 test('verification waits for confirmation, blocks duplicate requests, and clears the token before session refresh', async () => {
   const response = deferred()
   const events = []
+  const auth = { user, verificationChanged: () => {
+    events.push('refreshed')
+    auth.user = { ...user, email_verified: true, email_verification_required: false }
+  } }
   const host = await verification((path, request) => {
     assert.equal(path, '/api/auth/verify-email')
     assert.equal(request.method, 'POST')
@@ -82,7 +88,7 @@ test('verification waits for confirmation, blocks duplicate requests, and clears
     assert.equal(JSON.parse(request.body).token, token)
     events.push('posted')
     return response.promise
-  }, { auth: { user, verificationChanged: () => events.push('refreshed') }, clearLink: () => events.push('cleared') })
+  }, { auth, clearLink: () => events.push('cleared') })
   assert.deepEqual(events, [])
   assert.equal(host.find(node => node.type === 'Link').props.to, '/verification-required')
   const pending = submit(host)
@@ -94,12 +100,12 @@ test('verification waits for confirmation, blocks duplicate requests, and clears
   await pending
   await host.flush()
   assert.deepEqual(events, ['posted', 'cleared', 'refreshed'])
-  assert.match(host.find(node => node.props.role === 'status').props.children.join(''), /Email verified/)
-  assert.equal(host.find(node => node.type === 'Link').props.to, '/dashboard')
+  assert.equal(host.tree.type, 'Navigate')
+  assert.equal(host.tree.props.to, '/dashboard')
 })
 
 test('verification failures use safe copy and allow the account to be switched', async () => {
-  for (const [status, message] of [[400, /account that received it/], [503, /currently unavailable/], [500, /Unable to verify/], [null, /Unable to verify/]]) {
+  for (const [status, message] of [[400, /replaced or already used/], [503, /currently unavailable/], [500, /Unable to verify/], [null, /Unable to verify/]]) {
     let signedOut = false
     const host = await verification(async () => {
       if (status === null) throw new Error(token)

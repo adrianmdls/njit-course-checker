@@ -1,8 +1,9 @@
 /* eslint-disable react/only-export-components -- Keep the small auth context and its helpers together. */
 import { createContext, useContext, useEffect, useState, useRef, useCallback } from 'react'
-import { Navigate, Outlet } from 'react-router'
+import { Navigate, Outlet, useLocation } from 'react-router'
+import { authDestination, readReturnTo, verificationRequiredPath } from './authNavigation'
 
-export const verificationRequiredPath = '/verification-required'
+export { verificationRequiredPath }
 const sessionError = 'Unable to check your session. Please retry.'
 const sessionChangeKey = 'njit:session-change'
 
@@ -214,16 +215,25 @@ export function AuthProvider({ children }) {
   return <AuthContext.Provider value={{ user, loading, error, refresh, login, logout, verificationChanged }}>{children}</AuthContext.Provider>
 }
 export function useAuth() { return useContext(AuthContext) }
+
+export function SessionHome() {
+  const { user, loading } = useAuth()
+  if (loading) return <p role="status" className="p-10">Checking session…</p>
+  return <Navigate to={authDestination(user)} replace />
+}
+
 export function RequireAuth({ verificationPage = false }) {
   const { user, loading, error, refresh } = useAuth()
+  const { pathname, search, hash, state } = useLocation()
   if (loading) return <p role="status" className="p-10">Checking session…</p>
   if (error || (user && !hasSessionUser(user))) {
     return <div className="p-10"><p role="alert">{error || sessionError}</p><button onClick={() => refresh()}>Retry</button></div>
   }
-  if (!user) return <Navigate to="/login" replace />
+  const returnTo = verificationPage ? readReturnTo(state?.returnTo) : readReturnTo(pathname + search + hash)
+  if (!user) return <Navigate to="/login" replace state={{ returnTo }} />
   const required = user.email_verification_required === true
   if (required !== verificationPage) {
-    return <Navigate to={required ? verificationRequiredPath : '/dashboard'} replace />
+    return <Navigate to={authDestination(user, returnTo)} replace state={required ? { returnTo } : undefined} />
   }
   return <Outlet key={user.id} />
 }

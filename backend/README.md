@@ -224,9 +224,10 @@ checks the recipient and expiry, and verifies the decrypted token against the
 stored SHA-256 digest. Both email versions link to
 `<APP_ORIGIN>/verify-email#token=<base64url-token>`. The fragment stays in the
 browser, outside ordinary HTTP access logs. The frontend removes the fragment
-and keeps the token in memory through login. After the user confirms, it
-submits `{"token":"..."}` to `POST /api/auth/verify-email` with the usual CSRF
-headers. Wrong-account, expired, superseded, and previously used links all
+and keeps a short-lived continuation in the tab's session storage through
+login and confirmation. After the user confirms, it submits `{"token":"..."}`
+to `POST /api/auth/verify-email` with the CSRF and expected-account headers.
+Wrong-account, expired, superseded, and previously used links all
 receive the same `400` response.
 
 ### Course notifications
