@@ -221,7 +221,13 @@ user verified, consumes the token, and cancels
 and clears the payload of any pending job for that issuance. Login and `/me`
 return the updated `email_verified` value. Resend and correction share a
 one-minute per-account cooldown from the latest issuance and a limit of 10
-requests per IP per minute. Both replace the token, cancel and scrub superseded
+requests per IP per minute. A successful `202` response includes
+`verification_cooldown_ms`, the remaining account cooldown measured by
+MariaDB. Login and `GET /api/auth/me` include the same field on unverified
+users when verification is enabled, with `0` when the account cooldown is
+inactive. Throttled requests return `429` with `Retry-After`. A `202` confirms
+the outbox write. SMTP delivery happens asynchronously.
+Both actions replace the token, cancel and scrub superseded
 pending jobs, and queue a fresh link in one transaction. Correction updates
 `Users.email` in that transaction and uses the existing unique email constraint.
 An unverified account with an unsupported legacy address must correct it before

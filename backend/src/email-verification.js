@@ -51,6 +51,13 @@ async function verifyEmail(pool, userId, submittedToken) {
   });
 }
 
+async function readVerificationCooldown(db, userId, lock = false) {
+  const [[token]] = await db.execute(`SELECT TIMESTAMPDIFF(MICROSECOND, UTC_TIMESTAMP(6),
+    issued_at + INTERVAL 1 MINUTE) AS cooldown_us
+    FROM EmailVerificationTokens WHERE user_id = ?${lock ? ' FOR UPDATE' : ''}`, [userId]);
+  return Math.max(0, Math.ceil(Number(token?.cooldown_us ?? 0) / 1000));
+}
+
 async function queueVerification(pool, key, userId, replacementEmail) {
   return withTransaction(pool, async connection => {
     const user = await lockUser(connection, userId);
@@ -59,11 +66,8 @@ async function queueVerification(pool, key, userId, replacementEmail) {
     const email = replacementEmail ?? user.email;
     if (!isMailbox(email)) return { status: 'invalid' };
 
-    const [[token]] = await connection.execute(`SELECT TIMESTAMPDIFF(MICROSECOND, UTC_TIMESTAMP(6),
-      issued_at + INTERVAL 1 MINUTE) AS cooldown_us
-      FROM EmailVerificationTokens WHERE user_id = ? FOR UPDATE`, [userId]);
-    const retryAfter = Math.ceil(Number(token?.cooldown_us ?? 0) / 1_000_000);
-    if (retryAfter > 0) return { status: 'cooldown', retryAfter };
+    const cooldownMs = await readVerificationCooldown(connection, userId, true);
+    if (cooldownMs > 0) return { status: 'cooldown', retryAfter: Math.ceil(cooldownMs / 1000) };
 
     if (replacementEmail !== undefined) {
       try {
@@ -75,8 +79,8 @@ async function queueVerification(pool, key, userId, replacementEmail) {
     }
     await cancelPending(connection, userId);
     await issueVerification(connection, key, userId, email);
-    return { status: 'queued' };
+    return { status: 'queued', cooldownMs: await readVerificationCooldown(connection, userId) };
   });
 }
 
-module.exports = { issueVerification, verifyEmail, queueVerification };
+module.exports = { issueVerification, verifyEmail, queueVerification, readVerificationCooldown };

@@ -13,7 +13,9 @@ When email is enabled, unverified users who sign in land on
 them request a new link, correct the email address, or sign out. Correction
 sends a new verification link to the updated address and invalidates earlier
 links. The verification page updates the address in other signed-in tabs.
-Resend and correction follow the API's shared `Retry-After` cooldown.
+Resend and correction immediately start the shared account countdown after a
+successful request. The countdown resumes from the server's current state on
+refresh and uses `Retry-After` when the server throttles a request.
 Verification unlocks the dashboard,
 account, course search, and watchlist. Local development with
 `EMAIL_ENABLED=false` bypasses this requirement.

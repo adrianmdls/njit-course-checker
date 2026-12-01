@@ -23,10 +23,15 @@ function hasSessionUser(user) {
   return Number.isSafeInteger(user?.id) && user.id > 0 && typeof user.email_verification_required === 'boolean'
 }
 
+function withVerificationDeadline(user) {
+  const remaining = user.verification_cooldown_ms
+  return remaining > 0 ? { ...user, verificationCooldownUntil: Date.now() + remaining } : user
+}
+
 async function readSessionUser() {
   const { user } = await authRequest('me')
   if (!hasSessionUser(user)) throw new Error(sessionError)
-  return user
+  return withVerificationDeadline(user)
 }
 
 export async function recoverApplicationAccess(response, refresh, signal) {
@@ -69,7 +74,7 @@ export async function authRequest(path, body, userId) {
     if (response.status === 429) error.retryAfter = response.headers.get('Retry-After')
     throw error
   }
-  return response.status === 202 || response.status === 204 ? null : response.json()
+  return response.status === 204 ? null : response.json()
 }
 const AuthContext = createContext(null)
 export function AuthProvider({ children }) {
@@ -170,7 +175,7 @@ export function AuthProvider({ children }) {
           setError(sessionError)
           throw new Error(sessionError)
         }
-      }
+      } else user = withVerificationDeadline(user)
       if (version !== generation.current) return
       if (change !== externalChange.current) return await refresh()
       setUser(user)

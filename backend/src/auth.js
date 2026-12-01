@@ -5,7 +5,7 @@ const argon2 = require('argon2');
 const { rateLimit } = require('express-rate-limit');
 const crypto = require('node:crypto');
 const { readVerificationKey } = require('./verification-token');
-const { issueVerification, verifyEmail, queueVerification } = require('./email-verification');
+const { issueVerification, verifyEmail, queueVerification, readVerificationCooldown } = require('./email-verification');
 const { normalizeMailbox } = require('./mailbox');
 const withTransaction = require('./db-transaction');
 
@@ -90,6 +90,11 @@ module.exports = async function createAuth(pool) {
     email_verified: Boolean(user.email_verified),
     email_verification_required: Boolean(verificationKey && !user.email_verified),
   });
+  async function sessionUser(user) {
+    return user.email_verification_required
+      ? { ...user, verification_cooldown_ms: await readVerificationCooldown(pool, user.id) }
+      : user;
+  }
   const hashOptions = { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 };
   const dummyHash = await argon2.hash(crypto.randomBytes(32), hashOptions);
   const changeSession = (req, method) => new Promise((resolve, reject) => {
@@ -184,7 +189,7 @@ module.exports = async function createAuth(pool) {
     if (result.status === 'duplicate') {
       return fieldError(res, 409, { email: 'This email address is already in use.' });
     }
-    res.status(202).end();
+    res.status(202).json({ verification_cooldown_ms: result.cooldownMs });
   }
   router.post('/resend-verification', requireSession, requireVerificationEnabled, requireAccount, (req, res) => {
     return sendVerification(req, res);
@@ -206,19 +211,20 @@ module.exports = async function createAuth(pool) {
     const user = users[0];
     const valid = await argon2.verify(user?.password_hash || dummyHash, password);
     if (!user || !valid) return res.status(401).json({ error: 'Invalid username/email or password' });
+    delete user.password_hash;
+    const authenticatedUser = await sessionUser(safeUser(user));
     await changeSession(req, 'regenerate');
     req.session.userId = user.id;
     req.session.authenticatedAt = Date.now();
     await changeSession(req, 'save');
-    delete user.password_hash;
-    res.json({ user: safeUser(user) });
+    res.json({ user: authenticatedUser });
   });
   router.post('/logout', requireSession, requireAccount, async (req, res) => {
     await changeSession(req, 'destroy');
     res.clearCookie(cookieName, { httpOnly: true, sameSite: 'lax', secure: production, path: '/' });
     res.sendStatus(204);
   });
-  router.get('/me', requireSession, (req, res) => res.json({ user: req.user }));
+  router.get('/me', requireSession, async (req, res) => res.json({ user: await sessionUser(req.user) }));
   return { router, sessionMiddleware, requireAuth, requireMutation, requireAccount, async close() {
     clearInterval(cleanup);
     await store.close();

@@ -120,9 +120,9 @@ test('verification failures use safe copy and allow the account to be switched',
   }
 })
 
-test('resend shares CSRF handling, blocks duplicates and reports an empty 202 as queued', async () => {
+test('resend blocks duplicate requests before and after success and keeps queued feedback through expiration', async () => {
   const response = deferred()
-  let sent = 0
+  let sent = 0, now = 1000, tick
   const harness = await componentHarness((path, request) => {
     sent++
     assert.equal(path, '/api/auth/resend-verification')
@@ -130,7 +130,11 @@ test('resend shares CSRF handling, blocks duplicates and reports an empty 202 as
     assert.equal(request.headers['X-Expected-User-Id'], String(user.id))
     assert.equal(request.body, '{}')
     return response.promise
-  }, { user })
+  }, { user, verificationChanged() {}, refresh: async () => user }, {
+    Date: class extends Date { static now() { return now } },
+    setInterval: callback => { tick = callback },
+    clearInterval: () => { tick = undefined },
+  })
   const host = await harness.mount(requiredPage, 'default')
   assert.equal(host.find(node => node.type === 'strong').props.children[0], user.email)
   const pending = resendButton(host).onClick()
@@ -138,10 +142,45 @@ test('resend shares CSRF handling, blocks duplicates and reports an empty 202 as
   await host.flush()
   assert.equal(sent, 1)
   assert.equal(resendButton(host).disabled, true)
-  response.resolve(reply(202))
+  response.resolve(reply(202, { verification_cooldown_ms: 2900 }))
   await pending
   await host.flush()
-  assert.match(host.find(node => node.props.role === 'status').props.children.join(''), /Verification email queued/)
+  const queued = () => host.find(node => node.props.role === 'status').props.children.join('')
+  assert.match(queued(), /Verification email queued/)
+  assert.equal(resendButton(host).children.join(''), 'Resend available in 3s')
+  await resendButton(host).onClick()
+  assert.equal(sent, 1)
+  await host.find(node => node.type === 'button' && node.props.children.includes('Check verification status')).props.onClick()
+  now += 2000
+  tick()
+  await host.flush()
+  assert.equal(resendButton(host).children.join(''), 'Resend available in 1s')
+  assert.match(queued(), /Verification email queued/)
+  now += 1000
+  tick()
+  await host.flush()
+  assert.equal(resendButton(host).disabled, false)
+  assert.equal(tick, undefined)
+  assert.match(queued(), /Verification email queued/)
+})
+
+test('a restored unverified account uses its own remaining cooldown', async () => {
+  const now = 1000
+  const auth = { user: { ...user, verification_cooldown_ms: 4900, verificationCooldownUntil: now + 4900 } }
+  const harness = await componentHarness(assert.fail, auth, {
+    Date: class extends Date { static now() { return now } },
+    setInterval() {},
+    clearInterval() {},
+  })
+  const restored = await harness.mount(requiredPage, 'default')
+  assert.equal(resendButton(restored).children.join(''), 'Resend available in 5s')
+  assert.equal(resendButton(restored).disabled, true)
+  assert.match(restored.find(node => node.props.role === 'status').props.children.join(''), /Verification email queued/)
+  restored.unmount()
+  // RequireAuth keys the page outlet by user ID when the account changes.
+  auth.user = { ...user, id: 2 }
+  const switched = await harness.mount(requiredPage, 'default')
+  assert.equal(resendButton(switched).disabled, false)
 })
 
 test('resend respects both forms of Retry-After and releases the button at the deadline', async () => {
@@ -217,12 +256,15 @@ test('email correction uses the expected account, blocks duplicate requests and 
   await host.flush()
   assert.deepEqual(requests, ['/api/auth/change-email'])
   assert.equal(host.find(node => node.props.type === 'submit').props.disabled, true)
-  response.resolve(reply(202))
+  response.resolve(reply(202, { verification_cooldown_ms: 60000 }))
   await pending
   await host.flush()
   assert.equal(host.find(node => node.type === 'strong').props.children[0], address)
   assert.equal(field().value, '')
   assert.match(host.find(node => node.props.role === 'status').props.children.join(''), /Email address updated/)
+  assert.match(resendButton(host).children.join(''), /Resend available in \d+s/)
+  assert.equal(host.find(node => node.props.type === 'submit').props.disabled, true)
+  host.unmount()
 })
 
 test('correction attaches duplicate errors to the email field and refreshes a stale account', async () => {

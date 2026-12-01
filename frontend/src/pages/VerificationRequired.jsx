@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
 import { authRequest, useAuth } from '../auth'
 
+const queuedFeedback = 'Verification email queued. It may take a moment to arrive.'
+
 function retryDeadline(header, now) {
   if (!header) return 0
   const deadline = /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header)
@@ -12,50 +14,61 @@ export default function VerificationRequired() {
   const [pending, setPending] = useState('')
   const [checking, setChecking] = useState(false)
   const [message, setMessage] = useState('')
+  const [queuedMessage, setQueuedMessage] = useState('')
   const [error, setError] = useState('')
   const [email, setEmail] = useState('')
   const [emailError, setEmailError] = useState('')
-  const [seconds, setSeconds] = useState(0)
-  const retryUntil = useRef(0)
+  const [now, setNow] = useState(Date.now)
+  const [retryUntil, setRetryUntil] = useState(0)
   const inFlight = useRef(false)
+  const sessionDeadline = user.verificationCooldownUntil ?? 0
+  const sessionCheckedAt = sessionDeadline - (user.verification_cooldown_ms ?? 0)
+  const deadline = Math.max(sessionDeadline, retryUntil)
+  const clock = Math.max(now, sessionCheckedAt)
+  const seconds = Math.max(0, Math.ceil((deadline - clock) / 1000))
+  const queueStatus = queuedMessage || (sessionDeadline > clock ? queuedFeedback : '')
   const coolingDown = seconds > 0
 
   useEffect(() => () => { inFlight.current = false }, [])
 
   useEffect(() => {
     if (!coolingDown) return
-    const timer = setInterval(() => {
-      setSeconds(Math.max(0, Math.ceil((retryUntil.current - Date.now()) / 1000)))
-    }, 1000)
+    const timer = setInterval(() => setNow(Date.now()), 1000)
     return () => clearInterval(timer)
   }, [coolingDown])
 
   async function requestVerification(replacementEmail) {
-    if (inFlight.current || Date.now() < retryUntil.current) return
+    if (inFlight.current || Date.now() < deadline) return
     const correcting = replacementEmail !== undefined
     const action = correcting ? 'change-email' : 'resend-verification'
     inFlight.current = true
     setPending(action)
     setMessage('')
+    setQueuedMessage('')
     setError('')
     setEmailError('')
     try {
-      await authRequest(action, correcting ? { email: replacementEmail } : {}, user.id)
-      if (correcting) await verificationChanged({ background: true })
-      if (!inFlight.current) return
-      if (correcting) setEmail('')
-      setMessage(correcting
-        ? 'Email address updated. Check your new inbox for the verification link.'
-        : 'Verification email queued. Check your inbox.')
+      const data = await authRequest(action, correcting ? { email: replacementEmail } : {}, user.id)
+      if (inFlight.current) {
+        const receivedAt = Date.now()
+        setNow(receivedAt)
+        setRetryUntil(receivedAt + data.verification_cooldown_ms)
+        if (correcting) setEmail('')
+        setQueuedMessage(correcting
+          ? 'Email address updated. A verification email was queued for your new address.'
+          : queuedFeedback)
+      }
+      await verificationChanged({ background: true })
     } catch (failure) {
       if (!inFlight.current) return
       if (correcting && failure.fields?.email) setEmailError(failure.fields.email)
       else if (failure.status === 409 || failure.status === 401) await refresh()
       else if (failure.status === 429) {
         const now = Date.now()
-        retryUntil.current = retryDeadline(failure.retryAfter, now)
-        if (retryUntil.current) setSeconds(Math.ceil((retryUntil.current - now) / 1000))
-        else setError('Too many requests. Please wait before trying again.')
+        const retryAt = retryDeadline(failure.retryAfter, now)
+        setNow(now)
+        setRetryUntil(retryAt)
+        if (!retryAt) setError('Too many requests. Please wait before trying again.')
       } else if (failure.status === 503) {
         setError('Email verification is currently unavailable. Please try again later.')
       } else if (failure.code === 'INVALID_STORED_EMAIL') {
@@ -117,6 +130,7 @@ export default function VerificationRequired() {
             {checking ? 'Checking…' : 'Check verification status'}
           </button>
         </div>
+        {queueStatus && <p role="status" className="text-sm">{queueStatus}</p>}
         {message && <p role="status" className="text-sm">{message}</p>}
         {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
         <form onSubmit={handleCorrection} noValidate className="space-y-3 border-t border-slate-200 pt-5">

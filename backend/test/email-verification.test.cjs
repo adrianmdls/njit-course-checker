@@ -366,7 +366,15 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
     assert.deepEqual(await protectedResponse.json(), restricted);
     assert.equal(await issuance(legacyUser.id), undefined);
     assert.equal((await request('resend-verification', legacyCookie, undefined, headers)).status, 404);
-    assert.equal((await request('resend-verification', legacyCookie, {}, { ...headers, ...forUser(legacyUser.id) })).status, 202);
+    const restored = async cookie => (await (await request('me', cookie)).json()).user.verification_cooldown_ms;
+    assert.equal(await restored(legacyCookie), 0);
+    const queued = await request('resend-verification', legacyCookie, {}, { ...headers, ...forUser(legacyUser.id) });
+    assert.equal(queued.status, 202);
+    const { verification_cooldown_ms: cooldown } = await queued.json();
+    assert.ok(cooldown > 0 && cooldown <= 60000);
+    const refreshedCooldown = await restored(legacyCookie);
+    assert.ok(refreshedCooldown > 0 && refreshedCooldown <= cooldown);
+    assert.equal(await restored(primaryCookie), undefined);
     await activeToken(legacyUser.id);
     assert.equal((await user(legacyUser.username)).email_verified, 0);
     for (let i = 0; i < 9; i++) {
@@ -485,7 +493,12 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
     assert.equal(resend.status, 400);
     assert.equal((await resend.json()).code, 'INVALID_STORED_EMAIL');
     assert.equal((await outbox(legacyUser.id)).length, 1);
-    assert.equal((await correct(cookie, legacyUser.id, 'fixed@example.invalid', headers)).status, 202);
+    const queued = await correct(cookie, legacyUser.id, 'fixed@example.invalid', headers);
+    assert.equal(queued.status, 202);
+    const { verification_cooldown_ms: cooldown } = await queued.json();
+    assert.ok(cooldown > 0 && cooldown <= 60000);
+    const { user: refreshed } = await (await request('me', cookie)).json();
+    assert.ok(refreshed.verification_cooldown_ms > 0 && refreshed.verification_cooldown_ms <= cooldown);
     assert.equal((await issuance(legacyUser.id)).email, 'fixed@example.invalid');
     assert.ok(await activeToken(legacyUser.id));
   });
