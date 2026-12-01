@@ -296,6 +296,14 @@ If startup fails, check the named table or operation in the backend log and
 repair the migration or restore the documented grants as a database operator.
 The backend does not apply migrations or grant permissions.
 
+MariaDB 10.11 can filter constraint rows out of `information_schema.TABLE_CONSTRAINTS`
+for the scoped application account. Runtime readiness uses `SHOW CREATE TABLE`
+with the existing grants to check the named migration 06 `CHECK` constraints
+and both email tables' `user_id` foreign keys to `Users.id` with `ON DELETE CASCADE`.
+These are targeted readiness checks. Use a privileged check of the full table
+definitions when reviewing a migration or comparing an upgraded schema with a
+trusted fresh schema.
+
 `/api/health` remains the Compose liveness check. `/api/ready` rechecks the
 database and reports enabled email as unavailable if the worker cannot be
 reached or reports an unhealthy state. A delivery outage leaves the app

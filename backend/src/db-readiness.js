@@ -50,6 +50,17 @@ const workerWrites = [
   'DELETE FROM EmailOutbox WHERE id=0',
   'DELETE FROM EmailVerificationTokens WHERE user_id=0',
 ];
+const migrationConstraints = {
+  Watchlists: { checks: ['chk_watchlist_notifications'] },
+  EmailVerificationTokens: {
+    checks: ['chk_email_verification_expiry'],
+    foreignKey: 'fk_email_verification_user',
+  },
+  EmailOutbox: {
+    checks: ['chk_email_outbox_attempts', 'chk_email_outbox_schedule', 'chk_email_outbox_state'],
+    foreignKey: 'fk_email_outbox_user',
+  },
+};
 
 class DatabaseReadinessError extends Error {}
 
@@ -79,11 +90,45 @@ async function validateAccess(execute, reads, writes) {
   }
 }
 
+async function validateMigrationConstraints(execute, foldTableNames) {
+  for (const [table, { checks, foreignKey }] of Object.entries(migrationConstraints)) {
+    // MariaDB 10.11 can hide TABLE_CONSTRAINTS rows from table-scoped accounts.
+    // SHOW CREATE TABLE exposes these definitions with the existing app privileges.
+    let definition;
+    try {
+      const [[row]] = await execute(`SHOW CREATE TABLE \`${table}\``);
+      definition = row?.['Create Table'];
+    } catch (error) {
+      throw readinessError(`SHOW CREATE TABLE on ${table}`, error);
+    }
+    if (typeof definition !== 'string') {
+      throw new DatabaseReadinessError(`Unable to inspect the definition of ${table}. Check the installed schema.`);
+    }
+    const constraints = new Map(Array.from(
+      definition.matchAll(/^[ \t]*CONSTRAINT [\x60"]?(\w+)[\x60"]? (.+?),?$/gm), ([, name, clause]) => [name, clause]));
+    for (const name of checks) {
+      if (!constraints.get(name)?.startsWith('CHECK (')) {
+        throw new DatabaseReadinessError(`Missing database constraint ${name} on ${table}. Check email migration 06.`);
+      }
+    }
+    if (foreignKey) {
+      // Unqualified REFERENCES denotes the current schema in MariaDB's output.
+      const match = /^FOREIGN KEY \([\x60"]?user_id[\x60"]?\) REFERENCES [\x60"]?(\w+)[\x60"]? \([\x60"]?id[\x60"]?\) ON DELETE CASCADE(?: ON UPDATE (?:RESTRICT|NO ACTION))?$/
+        .exec(constraints.get(foreignKey) ?? '');
+      const parent = match?.[1];
+      if (foldTableNames ? parent?.toLowerCase() !== 'users' : parent !== 'Users') {
+        throw new DatabaseReadinessError(`Missing or incompatible database foreign key ${foreignKey} on ${table}. Check email migration 06.`);
+      }
+    }
+  }
+}
+
 async function validateApplicationDatabase(pool, enabled) {
   const execute = sql => pool.query({ sql, timeout: 3000 });
   await validateAccess(execute, appReads, enabled ? [...appWrites, ...enabledWrites] : appWrites);
   try {
-    const [[{ writable }]] = await execute('SELECT NOT (@@global.read_only OR @@session.tx_read_only) AS writable');
+    const [[{ writable, foldTableNames }]] = await execute(`SELECT NOT (@@global.read_only OR @@session.tx_read_only) AS writable,
+      @@lower_case_table_names <> 0 AS foldTableNames`);
     if (!writable) throw new DatabaseReadinessError('MariaDB is read-only. Configure the backend to use the writable database.');
     const [[{ tables }]] = await execute(`SELECT COUNT(*) AS tables FROM information_schema.TABLES
       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (${Object.keys(appReads).map(name => `'${name}'`).join(', ')})
@@ -103,15 +148,7 @@ async function validateApplicationDatabase(pool, enabled) {
         throw new DatabaseReadinessError(`Missing required unique key on ${key.replace(':', ' (')}). Check the installed schema and migrations.`);
       }
     }
-    const [constraints] = await execute(`SELECT CONSTRAINT_NAME AS name FROM information_schema.TABLE_CONSTRAINTS
-      WHERE TABLE_SCHEMA = DATABASE() AND
-        ((TABLE_NAME = 'Watchlists' AND CONSTRAINT_NAME = 'chk_watchlist_notifications')
-        OR TABLE_NAME IN ('EmailVerificationTokens', 'EmailOutbox'))`);
-    const names = new Set(constraints.map(row => row.name));
-    for (const name of ['chk_watchlist_notifications', 'fk_email_verification_user', 'chk_email_verification_expiry',
-      'fk_email_outbox_user', 'chk_email_outbox_attempts', 'chk_email_outbox_schedule', 'chk_email_outbox_state']) {
-      if (!names.has(name)) throw new DatabaseReadinessError(`Missing database constraint ${name}. Check email migration 06.`);
-    }
+    await validateMigrationConstraints(execute, foldTableNames);
   } catch (error) {
     throw readinessError('application schema metadata', error);
   }

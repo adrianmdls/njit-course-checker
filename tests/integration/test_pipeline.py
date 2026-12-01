@@ -837,12 +837,18 @@ class PipelineTests(unittest.TestCase):
                          [("127.0.0.1", "8025", 8025)])
         self.assertFalse(mailpit.get("environment"))
         self.assertEqual({key: value for key, value in backend_env.items() if key.startswith("EMAIL_")},
-                         {"EMAIL_ENABLED": "false", "EMAIL_TOKEN_ENCRYPTION_KEY": ""})
+                         {"EMAIL_ENABLED": "false", "EMAIL_TOKEN_ENCRYPTION_KEY": "",
+                          "EMAIL_WORKER_HEALTH_URL": "http://email-worker:3001/health"})
         self.assertFalse(any(key.startswith("SMTP_") for key in backend_env))
         worker = services["email-worker"]
         self.assertEqual(worker["profiles"], ["email"])
         self.assertEqual(worker["command"], ["node", "src/email-worker.js"])
-        self.assertEqual(set(worker["networks"]), {"email-db", "email"})
+        self.assertEqual(set(worker["networks"]), {"email-db", "email", "email-health"})
+        self.assertEqual(set(services["backend"]["networks"]), {"default", "email-health"})
+        self.assertTrue(config["networks"]["email-health"]["internal"])
+        self.assertEqual({name for name, service in services.items() if "email-health" in service.get("networks", {})},
+                         {"backend", "email-worker"})
+        self.assertIn("healthcheck", worker)
         self.assertTrue(config["networks"]["email-db"]["internal"])
         self.assertIn("email-db", services["db"]["networks"])
         self.assertNotIn("email-db", services["backend"]["networks"])

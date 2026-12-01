@@ -89,6 +89,37 @@ test('MariaDB readiness rejects missing and partial migrations and verifies appl
     }
   });
 
+  await t.test('scoped accounts reject missing and incompatible migration constraints under either email setting', async () => {
+    // The preceding test revoked only the email correction grant. Restore it for these checks.
+    await admin.query(`GRANT UPDATE (email) ON ${database}.Users TO '${appUser}'@'%'`);
+    const connection = await app.getConnection();
+    try {
+      await connection.query('SET SESSION sql_quote_show_create = 0');
+      await validate(connection);
+      await connection.query('SET SESSION sql_quote_show_create = 1');
+      await connection.query("SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@sql_mode, ''), 'ANSI_QUOTES')");
+      await validate(connection);
+    } finally { connection.destroy(); }
+
+    await root.query('ALTER TABLE EmailVerificationTokens DROP FOREIGN KEY fk_email_verification_user');
+    await assert.rejects(validate(app), /Missing or incompatible database foreign key fk_email_verification_user/);
+    await assert.rejects(validateApplicationDatabase(app, false), /fk_email_verification_user/);
+    await root.query(`ALTER TABLE EmailVerificationTokens ADD CONSTRAINT fk_email_verification_user
+      FOREIGN KEY (user_id) REFERENCES Users (id) ON DELETE CASCADE`);
+    await root.query('ALTER TABLE EmailOutbox DROP FOREIGN KEY fk_email_outbox_user');
+    await root.query(`ALTER TABLE EmailOutbox ADD CONSTRAINT fk_email_outbox_user
+      FOREIGN KEY (user_id) REFERENCES Users (id) ON DELETE RESTRICT`);
+    await assert.rejects(validate(app), /Missing or incompatible database foreign key fk_email_outbox_user/);
+    await root.query('ALTER TABLE EmailOutbox DROP FOREIGN KEY fk_email_outbox_user');
+    await root.query(`ALTER TABLE EmailOutbox ADD CONSTRAINT fk_email_outbox_user
+      FOREIGN KEY (user_id) REFERENCES Users (id) ON DELETE CASCADE`);
+
+    await root.query('ALTER TABLE Watchlists DROP CONSTRAINT chk_watchlist_notifications');
+    await assert.rejects(validate(app), /Missing database constraint chk_watchlist_notifications on Watchlists/);
+    await root.query('ALTER TABLE Watchlists ADD CONSTRAINT chk_watchlist_notifications CHECK (notifications_enabled IN (0, 1))');
+    await validate(app);
+  });
+
   await t.test('the worker uses its reviewed permissions and detects missing writes even with an empty queue', async () => {
     await admin.query(`CREATE USER '${workerUser}'@'%' IDENTIFIED BY ?`, [password]);
     const grants = await readFile(`${__dirname}/../../database/email-worker-grants.sql`, 'utf8');
