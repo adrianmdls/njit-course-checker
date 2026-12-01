@@ -191,3 +191,54 @@ test('a resend conflict refreshes authentication and failures leave the button a
   }
   assert.equal(refreshes, 1)
 })
+
+test('email correction uses the expected account, blocks duplicate requests and refreshes the signed-in address', async () => {
+  const response = deferred()
+  const address = 'corrected+alias@example.invalid'
+  const requests = []
+  const auth = { user, async verificationChanged(options) {
+    assert.equal(options.background, true)
+    auth.user = { ...user, email: address }
+  } }
+  const harness = await componentHarness((path, request) => {
+    requests.push(path)
+    assert.equal(request.headers['X-Requested-With'], 'NJIT-Course-Checker')
+    assert.equal(request.headers['X-Expected-User-Id'], String(user.id))
+    assert.equal(JSON.parse(request.body).email, address)
+    return response.promise
+  }, auth)
+  const host = await harness.mount(requiredPage, 'default')
+  const field = () => host.find(node => node.props.id === 'correct-email').props
+  field().onChange({ target: { value: address } })
+  await host.flush()
+  const pending = submit(host)
+  await submit(host)
+  await resendButton(host).onClick()
+  await host.flush()
+  assert.deepEqual(requests, ['/api/auth/change-email'])
+  assert.equal(host.find(node => node.props.type === 'submit').props.disabled, true)
+  response.resolve(reply(202))
+  await pending
+  await host.flush()
+  assert.equal(host.find(node => node.type === 'strong').props.children[0], address)
+  assert.equal(field().value, '')
+  assert.match(host.find(node => node.props.role === 'status').props.children.join(''), /Email address updated/)
+})
+
+test('correction attaches duplicate errors to the email field and refreshes a stale account', async () => {
+  let refreshes = 0
+  const conflict = 'This email address is already in use.'
+  let response = reply(409, { fields: { email: conflict } })
+  const harness = await componentHarness(async () => response, { user, refresh: () => { refreshes++ } })
+  const host = await harness.mount(requiredPage, 'default')
+  await submit(host)
+  await host.flush()
+  assert.equal(alert(host), conflict)
+  const field = host.find(node => node.props.id === 'correct-email').props
+  assert.equal(field['aria-invalid'], true)
+  assert.equal(field['aria-describedby'], 'correct-email-error')
+  assert.equal(refreshes, 0)
+  response = reply(409, { code: 'ACCOUNT_CHANGED' })
+  await submit(host)
+  assert.equal(refreshes, 1)
+})

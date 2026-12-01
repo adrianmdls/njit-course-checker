@@ -4,6 +4,7 @@ const { test } = require('node:test');
 const { inspect } = require('node:util');
 const nodemailer = require('nodemailer');
 const createMailer = require('../src/email');
+const { normalizeMailbox } = require('../src/mailbox');
 
 const config = {
   EMAIL_ENABLED: 'true', EMAIL_FROM: 'course-checker@example.invalid',
@@ -125,6 +126,24 @@ test('invalid recipients and message content are rejected before SMTP', async t 
     await assert.rejects(mailer.send({ ...message, ...invalid }), { code: 'EMAIL_INVALID_MESSAGE', retryable: false });
   }
   assert.equal(transport.sendMail.mock.callCount(), 0);
+});
+
+test('account normalization and SMTP use the same mailbox boundaries', async t => {
+  const transport = mockTransport(t);
+  const mailer = createMailer(config);
+  const domain = `${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(61)}`;
+  for (const to of ['student.name+alias@example.invalid', `${'a'.repeat(64)}@${domain}`]) {
+    const address = normalizeMailbox(`  ${to.toUpperCase()}  `);
+    assert.equal(address, to);
+    assert.deepEqual(await mailer.send({ ...message, to: address }), { status: 'accepted' });
+  }
+  for (const to of ['student@localhost', 'student@-example.invalid', 'student@example..invalid',
+    'student@example.invalid\r\n', 'stüdent@example.invalid', 'Kate@example.invalid',
+    `${'a'.repeat(65)}@example.invalid`, `a@${'b'.repeat(64)}.example`, `${'a'.repeat(64)}@${domain}d`]) {
+    assert.equal(normalizeMailbox(to), null, to);
+    await assert.rejects(mailer.send({ ...message, to }), { code: 'EMAIL_INVALID_RECIPIENT' });
+  }
+  assert.equal(transport.sendMail.mock.callCount(), 2);
 });
 
 test('send and verify classify failures without exposing transport details', async t => {

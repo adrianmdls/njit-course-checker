@@ -5,10 +5,17 @@ const argon2 = require('argon2');
 const { rateLimit } = require('express-rate-limit');
 const crypto = require('node:crypto');
 const { readVerificationKey } = require('./verification-token');
-const { issueVerification, verifyEmail, resendVerification } = require('./email-verification');
+const { issueVerification, verifyEmail, queueVerification } = require('./email-verification');
+const { normalizeMailbox } = require('./mailbox');
 const withTransaction = require('./db-transaction');
 
 class RegistrationConflict extends Error {}
+
+const mailboxError = 'Enter a single email address like name@example.com. Use up to 254 characters, with no more than 64 before the @.';
+
+function fieldError(res, status, fields) {
+  return res.status(status).json({ error: 'Check the highlighted fields', fields });
+}
 
 async function insertUser(db, username, email, hash) {
   try {
@@ -64,7 +71,8 @@ module.exports = async function createAuth(pool) {
   // Run before session access and expensive password hashing.
   router.use('/login', limiter(10, 15 * 60 * 1000));
   router.use('/register', limiter(5, 60 * 60 * 1000));
-  router.post('/resend-verification', limiter(10, 60 * 1000));
+  const verificationMailLimit = limiter(10, 60 * 1000);
+  router.post(['/resend-verification', '/change-email'], verificationMailLimit);
   router.use(express.json({ limit: '8kb' }));
   const sessionOptions = { name: cookieName, secret: process.env.SESSION_SECRET, store,
     resave: false, saveUninitialized: false, rolling: true, cookie };
@@ -120,13 +128,17 @@ module.exports = async function createAuth(pool) {
   }
   router.post('/register', async (req, res) => {
     const { username, email, password } = req.body || {};
-    if (typeof username !== 'string' || !/^[A-Za-z0-9_]{3,50}$/.test(username) ||
-        typeof email !== 'string' || email.trim().length > 255 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
-        typeof password !== 'string' || [...password].length < 15 || [...password].length > 128) {
-      return res.status(400).json({ error: 'Use a 3–50 character username (letters, numbers, underscores), a valid email, and a 15–128 character password.' });
+    const address = normalizeMailbox(email);
+    const errors = {};
+    if (typeof username !== 'string' || !/^[A-Za-z0-9_]{3,50}$/.test(username)) {
+      errors.username = 'Use 3–50 letters, digits, or underscores.';
     }
+    if (!address) errors.email = mailboxError;
+    if (typeof password !== 'string' || [...password].length < 15 || [...password].length > 128) {
+      errors.password = 'Use 15–128 characters.';
+    }
+    if (Object.keys(errors).length) return fieldError(res, 400, errors);
     const hash = await argon2.hash(password, hashOptions);
-    const address = email.trim().toLowerCase();
     try {
       if (verificationKey) {
         await withTransaction(pool, async connection => {
@@ -155,15 +167,33 @@ module.exports = async function createAuth(pool) {
     }
     res.sendStatus(204);
   });
-  router.post('/resend-verification', requireSession, requireVerificationEnabled, requireAccount, async (req, res) => {
-    const result = await resendVerification(pool, verificationKey, req.user.id);
+  async function sendVerification(req, res, replacementEmail) {
+    const result = await queueVerification(pool, verificationKey, req.user.id, replacementEmail);
     if (result.status === 'unavailable') {
       return res.status(409).json({ error: 'Unable to request email verification' });
     }
     if (result.status === 'cooldown') {
       return res.set('Retry-After', String(result.retryAfter)).status(429).json({ error: 'Too many attempts; try again later' });
     }
+    if (result.status === 'invalid') {
+      return res.status(400).json({ error: 'Correct your email address before requesting a new link.', code: 'INVALID_STORED_EMAIL' });
+    }
+    if (result.status === 'unchanged') {
+      return fieldError(res, 400, { email: 'Enter a different email address, or use the resend button for your current address.' });
+    }
+    if (result.status === 'duplicate') {
+      return fieldError(res, 409, { email: 'This email address is already in use.' });
+    }
     res.status(202).end();
+  }
+  router.post('/resend-verification', requireSession, requireVerificationEnabled, requireAccount, (req, res) => {
+    return sendVerification(req, res);
+  });
+  router.post('/change-email', requireSession, requireVerificationEnabled, requireAccount, (req, res) => {
+    if (req.user.email_verified) return res.status(409).json({ error: 'Unable to request email verification' });
+    const address = normalizeMailbox(req.body?.email);
+    if (!address) return fieldError(res, 400, { email: mailboxError });
+    return sendVerification(req, res, address);
   });
   router.post('/login', async (req, res) => {
     const { identifier, password } = req.body || {};

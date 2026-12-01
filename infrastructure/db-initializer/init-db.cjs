@@ -6,7 +6,7 @@ const { join } = require('node:path');
 const APP_USER = 'njit_app';
 const ACCOUNT = "'njit_app'@'%'";
 const GRANTS = {
-  Users: ['SELECT', 'INSERT', 'UPDATE (`email_verified`)'],
+  Users: ['SELECT', 'INSERT', 'UPDATE (`email`)', 'UPDATE (`email_verified`)'],
   Courses: ['SELECT', 'INSERT', 'UPDATE'],
   Sections: ['SELECT', 'INSERT', 'UPDATE'],
   DepartmentSyncs: ['SELECT', 'INSERT', 'UPDATE'],
@@ -106,13 +106,30 @@ async function existingGrants(connection, database, verifier) {
     if (!match || match[2] !== database || !Object.hasOwn(GRANTS, match[3])) {
       throw new InitializationError('Unexpected grant or role for njit_app.');
     }
-    const privileges = match[1].split(', ');
+    // SHOW GRANTS groups column updates into one privilege, regardless of how they were granted.
+    const privileges = match[1].split(/, (?=[A-Z])/).flatMap(privilege => {
+      const columns = /^UPDATE \((`[a-z_]+`(?:, `[a-z_]+`)*)\)$/.exec(privilege)?.[1];
+      return columns ? columns.split(', ').map(column => `UPDATE (${column})`) : [privilege];
+    });
     if (privileges.some(privilege => !GRANTS[match[3]].includes(privilege))) {
       throw new InitializationError('The njit_app account has privileges outside its allowed table grants.');
     }
     current[match[3]] = privileges;
   }
   return { tlsRequired: Boolean(account[2]), current };
+}
+
+async function grantApplicationPrivileges(connection, database, current) {
+  for (const [table, allowed] of Object.entries(GRANTS)) {
+    const missing = allowed.filter(privilege => !current[table]?.includes(privilege));
+    const privileges = missing.filter(privilege => !privilege.startsWith('UPDATE ('));
+    const columns = missing.filter(privilege => privilege.startsWith('UPDATE ('))
+      .map(privilege => privilege.slice('UPDATE ('.length, -1));
+    if (columns.length) privileges.push(`UPDATE (${columns.join(', ')})`);
+    if (privileges.length) {
+      await connection.query(`GRANT ${privileges.join(', ')} ON \`${database}\`.\`${table}\` TO ${ACCOUNT}`);
+    }
+  }
 }
 
 async function initialize() {
@@ -152,12 +169,7 @@ async function initialize() {
     } else if (!tlsRequired) {
       await connection.query(`ALTER USER ${ACCOUNT} REQUIRE SSL`);
     }
-    for (const [table, allowed] of Object.entries(GRANTS)) {
-      const missing = allowed.filter(privilege => !current[table]?.includes(privilege));
-      if (missing.length) {
-        await connection.query(`GRANT ${missing.join(', ')} ON \`${database}\`.\`${table}\` TO ${ACCOUNT}`);
-      }
-    }
+    await grantApplicationPrivileges(connection, database, current);
     const app = await mysql.createConnection({ ...options, ...application });
     try {
       const [[[account]]] = await app.query('SELECT CURRENT_USER()');
@@ -171,7 +183,7 @@ async function initialize() {
   }
 }
 
-module.exports = { createStatements, prepareSchema };
+module.exports = { createStatements, prepareSchema, existingGrants, grantApplicationPrivileges };
 
 if (require.main === module) {
   setTimeout(() => {

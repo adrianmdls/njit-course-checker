@@ -10,8 +10,11 @@ preference per watch for both section openings and closings. The control shows
 the last saved preference while an update is pending and after a failed request.
 When email is enabled, unverified users who sign in land on
 `/verification-required`. The page shows their registered address and lets
-them request a new link or sign out. The resend control follows the API's
-`Retry-After` header when throttled. Verification unlocks the dashboard,
+them request a new link, correct the email address, or sign out. Correction
+sends a new verification link to the updated address and invalidates earlier
+links. The verification page updates the address in other signed-in tabs.
+Resend and correction follow the API's shared `Retry-After` cooldown.
+Verification unlocks the dashboard,
 account, course search, and watchlist. Local development with
 `EMAIL_ENABLED=false` bypasses this requirement.
 

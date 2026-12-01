@@ -3,6 +3,7 @@ const {
   generateVerificationToken, digestVerificationToken, verificationJobKey, encryptVerificationToken,
 } = require('./verification-token');
 const withTransaction = require('./db-transaction');
+const { isMailbox } = require('./mailbox');
 
 async function issueVerification(connection, key, userId, email) {
   const token = generateVerificationToken();
@@ -50,10 +51,13 @@ async function verifyEmail(pool, userId, submittedToken) {
   });
 }
 
-async function resendVerification(pool, key, userId) {
+async function queueVerification(pool, key, userId, replacementEmail) {
   return withTransaction(pool, async connection => {
     const user = await lockUser(connection, userId);
     if (!user || user.email_verified) return { status: 'unavailable' };
+    if (replacementEmail === user.email) return { status: 'unchanged' };
+    const email = replacementEmail ?? user.email;
+    if (!isMailbox(email)) return { status: 'invalid' };
 
     const [[token]] = await connection.execute(`SELECT TIMESTAMPDIFF(MICROSECOND, UTC_TIMESTAMP(6),
       issued_at + INTERVAL 1 MINUTE) AS cooldown_us
@@ -61,10 +65,18 @@ async function resendVerification(pool, key, userId) {
     const retryAfter = Math.ceil(Number(token?.cooldown_us ?? 0) / 1_000_000);
     if (retryAfter > 0) return { status: 'cooldown', retryAfter };
 
+    if (replacementEmail !== undefined) {
+      try {
+        await connection.execute('UPDATE Users SET email = ? WHERE id = ?', [email, userId]);
+      } catch (error) {
+        if (error.code === 'ER_DUP_ENTRY') return { status: 'duplicate' };
+        throw error;
+      }
+    }
     await cancelPending(connection, userId);
-    await issueVerification(connection, key, userId, user.email);
+    await issueVerification(connection, key, userId, email);
     return { status: 'queued' };
   });
 }
 
-module.exports = { issueVerification, verifyEmail, resendVerification };
+module.exports = { issueVerification, verifyEmail, queueVerification };

@@ -23,6 +23,7 @@ assert.equal(container.Config.Labels['com.docker.compose.service'], 'backend')
 assert.ok(container.Config.Env.includes('DB_HOST=db') && container.Config.Env.includes('DB_PASSWORD=integration-only-password'))
 
 const email = 'verification_browser@example.invalid'
+const correctedEmail = 'verification_browser+corrected@example.invalid'
 const other = 'verification_other@example.invalid'
 const password = 'verification-browser-fixture-password'
 const requiredPath = '/verification-required'
@@ -295,9 +296,13 @@ try {
   await navigate('/register')
   await waitPage("Boolean(document.getElementById('register-confirm'))", 'registration form')
   const registrationDocument = await evaluate('performance.timeOrigin')
-  await evaluate(`fill('register-username', 'verification_browser'); fill('register-email', ${JSON.stringify(email)});
+  await evaluate(`fill('register-username', 'verification_browser'); fill('register-email', 'student..alias@example.invalid');
     fill('register-password', ${JSON.stringify(password)}); fill('register-confirm', ${JSON.stringify(password)});
     document.querySelector('button[type=submit]').click()`)
+  await waitPage(text('#register-email-error', 'Enter a single email address'), 'field-level registration validation')
+  assert.equal(await evaluate("document.getElementById('register-email').getAttribute('aria-invalid')"), 'true')
+  assert.deepEqual(sql('SELECT username FROM Users WHERE username = ?', ['verification_browser']), [])
+  await evaluate(`fill('register-email', ${JSON.stringify(email)}); document.querySelector('button[type=submit]').click()`)
   await waitPage(text('[role=status]', 'Check your inbox'), 'registration success with email guidance')
   const first = await verificationLink(1)
   // This account represents a pre-existing user with no verification issuance.
@@ -452,6 +457,30 @@ try {
   const verificationTab = await openTab(deepLink)
   await verificationTab.wait(requiredForm, 'restricted session in a second tab')
   const requiredDocument = await verificationTab.evaluate('performance.timeOrigin')
+  await followLink(requiredPath)
+  await verificationRequired()
+  const editEmail = address => evaluate(`fill('correct-email', ${JSON.stringify(address)}); button('Update email and send link').click()`)
+  await editEmail('student..alias@example.invalid')
+  await waitPage(text('#correct-email-error', 'Enter a single email address'), 'field-level email correction validation')
+  assert.ok(await evaluate(text('main strong', email)))
+  sql('UPDATE EmailVerificationTokens SET issued_at = UTC_TIMESTAMP(6) - INTERVAL 61 SECOND WHERE email = ?', [email])
+  await editEmail(other)
+  await waitPage(text('#correct-email-error', 'already in use'), 'duplicate correction validation')
+  await editEmail(correctedEmail)
+  await waitPage(text('[role=status]', 'Email address updated'), 'successful correction')
+  await verificationTab.wait(text('main strong', correctedEmail), 'corrected address in the second tab')
+  assert.ok(await evaluate(text('main strong', correctedEmail)))
+  assert.equal(await verificationTab.evaluate('performance.timeOrigin'), requiredDocument)
+  const correctedLink = await verificationLink(1, correctedEmail)
+  await navigate(replacement)
+  await confirmedPage()
+  await expectInvalid()
+  assert.equal(await verified(), false)
+  await navigate(correctedLink)
+  await confirmedPage()
+  assert.ok(await evaluate(text('main strong', correctedEmail)))
+  console.log('PASS field errors, cross-tab email correction, Mailpit delivery to the new address and rejection of the superseded link')
+
   const before = await evaluate('window.verificationPosts')
   await evaluate("window.holdVerification = true; button('Verify email').click()")
   await waitPage("button('Verify email').disabled", 'pending confirmation')
@@ -466,7 +495,7 @@ try {
   const { user: verifiedUser } = (await request('/api/auth/me')).body
   assert.equal(verifiedUser.email_verified, true)
   assert.equal(verifiedUser.email_verification_required, false)
-  assert.equal(sql('SELECT email_verified FROM Users WHERE email = ?', [email])[0].email_verified, 1)
+  assert.equal(sql('SELECT email_verified FROM Users WHERE email = ?', [correctedEmail])[0].email_verified, 1)
   await waitPage(`${storedLink} === null`, 'consumed verification token cleared from tab storage')
   await reload()
   await waitPage(atDeepLink, 'protected destination after refreshing following success')
@@ -478,6 +507,7 @@ try {
   await waitPage("location.pathname === '/account' && Boolean(document.querySelector('main h1'))", 'the unlocked account page')
   await navigate(requiredPath)
   await dashboard()
+  assert.equal(await evaluate("document.getElementById('correct-email')"), null)
   await click('Search Courses')
   await waitPage("Boolean(document.querySelector('#search-term option[value=\"202710\"]'))", 'search term')
   await evaluate("fill('search-term', '202710'); fill('search-department', 'CS')")
@@ -493,14 +523,14 @@ try {
   await evaluate(`${notify}.click()`)
   await waitPage(`${notify}.getAttribute('aria-pressed') === 'true' && !${notify}.disabled`, 'saved Notify preference')
 
-  await navigate(replacement)
+  await navigate(correctedLink)
   await waitPage(text('[role=status]', 'Your email is already verified'), 'previously used link for verified account')
   assert.ok(await evaluate("Boolean(button('Use a different account')) && window.verificationPosts === 0"))
   assert.ok(await evaluate(text('main a[href="/dashboard"]', 'Continue to dashboard')))
   console.log('PASS verification replaced the confirmation with its intended destination and used links offered recovery')
 
   await observe('OPEN', 28)
-  const notification = await message('NJIT course section opened')
+  const notification = await message('NJIT course section opened', 1, correctedEmail)
   assert.ok(notification.Text.includes('CRN: 12345'))
   console.log('PASS opted-in watch received a real course availability email after verification')
 
@@ -544,7 +574,7 @@ try {
   console.log('PASS resend conflict refreshed a stale session and unlocked the dashboard')
 
   await navigate('/login')
-  await login(email, dashboard)
+  await login(correctedEmail, dashboard)
   await waitPage(watched, 'first account watchlist')
   const secondTab = await openTab('/dashboard')
   await secondTab.wait(watched, 'first account watchlist in a second tab')
@@ -561,7 +591,7 @@ try {
   // A cookie change outside the app sends no cross-tab message. A stale mutation
   // must still be rejected by the server, and returning to the tab reloads auth.
   const { user: otherUser } = (await request('/api/auth/me')).body
-  assert.equal((await request('/api/auth/login', 'POST', { identifier: email, password })).status, 200)
+  assert.equal((await request('/api/auth/login', 'POST', { identifier: correctedEmail, password })).status, 200)
   await secondTab.evaluate("window.dispatchEvent(new Event('focus'))")
   await secondTab.wait(watched, 'watchlist revalidation on focus without a message')
   const stalePatch = await evaluate(`(async () => {
@@ -584,7 +614,7 @@ try {
   await secondTab.close()
   console.log('PASS cross-tab account switching and logout, focus revalidation, rejected stale mutation, and delayed watchlist response')
   const frontend = deploy('ps', '-q', 'frontend').toString().trim()
-  const emittedTokens = [first, replacement, remoteLink].map(link => new URL(link).hash.slice('#token='.length))
+  const emittedTokens = [first, replacement, correctedLink, remoteLink].map(link => new URL(link).hash.slice('#token='.length))
   for (const container of [frontend, backend]) {
     const logs = spawnSync('docker', ['logs', container], { encoding: 'utf8', timeout: 15000 })
     assert.equal(logs.status, 0)

@@ -99,6 +99,10 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
   await t.test('disabled registration and login work without scheduling an issuance', async t => {
     delete process.env.EMAIL_TOKEN_ENCRYPTION_KEY;
     const request = await startAuth(t, pool);
+    const invalid = await request('register', '', { ...registration('invalid_email'), email: 'legacy..alias@example.invalid' });
+    assert.equal(invalid.status, 400);
+    assert.match((await invalid.json()).fields.email, /Enter a single email address/);
+    assert.equal(await user('invalid_email'), undefined);
     const registered = await request('register', '', registration('legacy'));
     assert.equal(registered.status, 201);
     assert.equal((await registered.json()).verification_email_queued, false);
@@ -114,6 +118,7 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
     assert.equal((await request('/api/watchlist', cookie)).status, 200);
     assert.equal((await request('verify-email', cookie, {})).status, 503);
     assert.equal((await request('resend-verification', cookie, {})).status, 503);
+    assert.equal((await request('change-email', cookie, { email: 'replacement@example.invalid' }, forUser(legacyUser.id))).status, 503);
   });
 
   process.env.EMAIL_ENABLED = 'true';
@@ -194,6 +199,27 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
     }
   }
 
+  await t.test('registration rejects unsupported mailboxes before any user, token or outbox write', async () => {
+    const addresses = [
+      'student..alias@example.invalid', 'student@example..invalid', 'student@-example.invalid',
+      'student@example_invalid.net', '"student"@example.invalid', 'student@localhost',
+      'stüdent@example.invalid', 'student@example.invalid\r\n', 'student@example.invalid,other@example.invalid',
+      `${'a'.repeat(65)}@example.invalid`,
+      `a@${'b'.repeat(64)}.example`,
+      `${'a'.repeat(64)}@${'b'.repeat(63)}.${'c'.repeat(63)}.${'d'.repeat(62)}`,
+    ];
+    for (const [index, email] of addresses.entries()) {
+      const result = await request('register', '', { ...registration('invalid_email'), email },
+        { 'X-Forwarded-For': `192.0.2.${100 + index}` });
+      assert.equal(result.status, 400, email);
+      assert.match((await result.json()).fields.email, /Enter a single email address/);
+    }
+    assert.equal(await user('invalid_email'), undefined);
+    for (const table of ['EmailVerificationTokens', 'EmailOutbox']) {
+      assert.equal(Number((await pool.query(`SELECT COUNT(*) AS total FROM ${table}`))[0][0].total), 0);
+    }
+  });
+
   await t.test('enabled registration queues one encrypted job and preserves duplicate and session behavior', async () => {
     const registered = await request('register', '', { ...registration('primary'), email: '  PRIMARY@example.invalid  ' });
     assert.equal(registered.status, 201);
@@ -203,6 +229,9 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
     });
     assert.equal(registered.headers.get('set-cookie'), null);
     assert.equal((await request('register', '', registration('primary'))).status, 409);
+    assert.equal((await request('register', '', { ...registration('duplicate_email'), email: ' PRIMARY@example.invalid ' },
+      { 'X-Forwarded-For': '192.0.2.120' })).status, 409);
+    assert.equal(await user('duplicate_email'), undefined);
     assert.equal((await request('register', '', registration('other'))).status, 201);
     primary = await user('primary');
     other = await user('other');
@@ -341,7 +370,8 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
     await activeToken(legacyUser.id);
     assert.equal((await user(legacyUser.username)).email_verified, 0);
     for (let i = 0; i < 9; i++) {
-      const response = await request('resend-verification', primaryCookie, {}, { ...headers, ...forUser(primary.id) });
+      const path = i % 2 === 0 ? 'change-email' : 'resend-verification';
+      const response = await request(path, primaryCookie, { email: 'untouched@example.invalid' }, { ...headers, ...forUser(primary.id) });
       assert.equal(response.status, 409);
     }
     const limited = await request('resend-verification', otherCookie, {}, { ...headers, ...forUser(other.id) });
@@ -350,5 +380,113 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
     assert.equal((await request('resend-verification', primaryCookie, {}, { 'X-Forwarded-For': '192.0.2.12', ...forUser(primary.id) })).status, 409);
     assert.equal((await request('logout', legacyCookie, {}, forUser(legacyUser.id))).status, 204);
     assert.equal((await request('me', legacyCookie)).status, 401);
+  });
+
+  const eligible = id => pool.execute(`UPDATE EmailVerificationTokens SET issued_at = UTC_TIMESTAMP(6) - INTERVAL 61 SECOND
+    WHERE user_id = ?`, [id]);
+  const correct = (cookie, id, email, headers) =>
+    request('change-email', cookie, { email }, { ...forUser(id), ...headers });
+  const corrected = 'corrected+alias@example.invalid';
+  let otherCookie, correctedToken;
+
+  await t.test('correction is scoped to a current unverified session with CSRF and expected-account checks', async () => {
+    otherCookie = await login(request, other.username);
+    const headers = { 'X-Forwarded-For': '192.0.2.121' };
+    for (const [cookie, extra, status] of [
+      ['', {}, 401], [otherCookie, { Origin: 'https://example.invalid' }, 403],
+      [otherCookie, { 'X-Requested-With': '' }, 403], [otherCookie, { 'Content-Type': 'text/plain' }, 415],
+      [otherCookie, forUser(primary.id), 409], [otherCookie, forUser(''), 409], [primaryCookie, forUser(primary.id), 409],
+    ]) {
+      const response = await correct(cookie, other.id, corrected, { ...headers, ...extra });
+      assert.equal(response.status, status);
+      if (status === 409 && cookie === otherCookie) assert.equal((await response.json()).code, 'ACCOUNT_CHANGED');
+    }
+    assert.equal((await user(primary.username)).email, primary.email);
+    assert.equal((await user(other.username)).email, other.email);
+    assert.equal(await activeToken(other.id), otherToken);
+  });
+
+  await t.test('invalid, unchanged and duplicate corrections leave the address, token and queue intact', async () => {
+    const headers = { 'X-Forwarded-For': '192.0.2.122' };
+    const edit = email => correct(otherCookie, other.id, email, headers);
+    const invalid = await edit('student..alias@example.invalid');
+    assert.equal(invalid.status, 400);
+    assert.match((await invalid.json()).fields.email, /Enter a single email address/);
+    const unchanged = await edit(other.email.toUpperCase());
+    assert.equal(unchanged.status, 400);
+    assert.match((await unchanged.json()).fields.email, /different email address/);
+    const cooled = await edit(corrected);
+    assert.equal(cooled.status, 429);
+    assert.ok(Number(cooled.headers.get('retry-after')) > 0);
+    await eligible(other.id);
+    const tokenBefore = await issuance(other.id);
+    const jobsBefore = await outbox(other.id);
+    const duplicate = await edit(` ${primary.email.toUpperCase()} `);
+    assert.equal(duplicate.status, 409);
+    assert.match((await duplicate.json()).fields.email, /already in use/);
+    assert.equal((await user(other.username)).email, other.email);
+    assert.deepEqual(await issuance(other.id), tokenBefore);
+    assert.deepEqual(await outbox(other.id), jobsBefore);
+  });
+
+  await t.test('correction rolls back completely on replacement-job failure', async () => {
+    const tokenBefore = await issuance(other.id);
+    const jobsBefore = await outbox(other.id);
+    await withDatabaseFailure('INSERT', 'EmailOutbox', async () => {
+      assert.equal((await correct(otherCookie, other.id, corrected, { 'X-Forwarded-For': '192.0.2.123' })).status, 503);
+    }, 1062);
+    assert.equal((await user(other.username)).email, other.email);
+    assert.deepEqual(await issuance(other.id), tokenBefore);
+    assert.deepEqual(await outbox(other.id), jobsBefore);
+  });
+
+  await t.test('concurrent corrections serialize and the winner replaces the token and scrubs obsolete jobs', async () => {
+    const headers = { 'X-Forwarded-For': '192.0.2.124' };
+    await pool.execute(`INSERT INTO EmailOutbox(user_id, email_type, dedupe_key, payload, available_at, expires_at)
+      VALUES (?, 'verification', ?, '{}', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6)),
+             (?, 'course_availability', ?, '{}', UTC_TIMESTAMP(6), UTC_TIMESTAMP(6))`,
+    [other.id, randomBytes(32), other.id, randomBytes(32)]);
+    assert.deepEqual(await overlap(
+      () => correct(otherCookie, other.id, ` ${corrected.toUpperCase()} `, headers),
+      () => correct(otherCookie, other.id, 'losing@example.invalid', headers),
+    ), [202, 429]);
+    const { user } = await (await request('me', otherCookie)).json();
+    assert.equal(user.email, corrected);
+    assert.equal(user.email_verification_required, true);
+    assert.equal((await issuance(other.id)).email, corrected);
+    const jobs = await outbox(other.id);
+    assert.deepEqual(jobs.map(job => [job.email_type, job.status]), [
+      ['verification', 'cancelled'], ['verification', 'cancelled'], ['course_availability', 'pending'], ['verification', 'pending'],
+    ]);
+    assert.ok(jobs.slice(0, 2).every(job => job.payload === null && job.finished_at));
+    correctedToken = await activeToken(other.id);
+    assert.notEqual(correctedToken, otherToken);
+    assert.equal((await request('verify-email', otherCookie, { token: otherToken }, forUser(other.id))).status, 400);
+    assert.equal((await request('resend-verification', otherCookie, {}, { ...headers, ...forUser(other.id) })).status, 429);
+  });
+
+  await t.test('verification holding the user lock prevents correction and retains the verified address', async () => {
+    await eligible(other.id);
+    assert.deepEqual(await overlap(
+      () => request('verify-email', otherCookie, { token: correctedToken }, forUser(other.id)),
+      () => correct(otherCookie, other.id, 'too-late@example.invalid', { 'X-Forwarded-For': '192.0.2.125' }),
+    ), [204, 409]);
+    assert.equal((await user(other.username)).email, corrected);
+    assert.equal((await user(other.username)).email_verified, 1);
+    assert.equal(await issuance(other.id), undefined);
+  });
+
+  await t.test('legacy unsupported addresses cannot queue mail and can be corrected', async () => {
+    await pool.execute('UPDATE Users SET email = ? WHERE id = ?', ['legacy..alias@example.invalid', legacyUser.id]);
+    await eligible(legacyUser.id);
+    const cookie = await login(request, legacyUser.username);
+    const headers = { 'X-Forwarded-For': '192.0.2.126' };
+    const resend = await request('resend-verification', cookie, {}, { ...forUser(legacyUser.id), ...headers });
+    assert.equal(resend.status, 400);
+    assert.equal((await resend.json()).code, 'INVALID_STORED_EMAIL');
+    assert.equal((await outbox(legacyUser.id)).length, 1);
+    assert.equal((await correct(cookie, legacyUser.id, 'fixed@example.invalid', headers)).status, 202);
+    assert.equal((await issuance(legacyUser.id)).email, 'fixed@example.invalid');
+    assert.ok(await activeToken(legacyUser.id));
   });
 });

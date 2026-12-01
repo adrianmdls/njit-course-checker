@@ -8,11 +8,13 @@ function retryDeadline(header, now) {
 }
 
 export default function VerificationRequired() {
-  const { user, refresh } = useAuth()
-  const [pending, setPending] = useState(false)
+  const { user, refresh, verificationChanged } = useAuth()
+  const [pending, setPending] = useState('')
   const [checking, setChecking] = useState(false)
   const [message, setMessage] = useState('')
   const [error, setError] = useState('')
+  const [email, setEmail] = useState('')
+  const [emailError, setEmailError] = useState('')
   const [seconds, setSeconds] = useState(0)
   const retryUntil = useRef(0)
   const inFlight = useRef(false)
@@ -28,18 +30,27 @@ export default function VerificationRequired() {
     return () => clearInterval(timer)
   }, [coolingDown])
 
-  async function handleResend() {
+  async function requestVerification(replacementEmail) {
     if (inFlight.current || Date.now() < retryUntil.current) return
+    const correcting = replacementEmail !== undefined
+    const action = correcting ? 'change-email' : 'resend-verification'
     inFlight.current = true
-    setPending(true)
+    setPending(action)
     setMessage('')
     setError('')
+    setEmailError('')
     try {
-      await authRequest('resend-verification', {}, user.id)
-      if (inFlight.current) setMessage('Verification email queued. Check your inbox.')
+      await authRequest(action, correcting ? { email: replacementEmail } : {}, user.id)
+      if (correcting) await verificationChanged({ background: true })
+      if (!inFlight.current) return
+      if (correcting) setEmail('')
+      setMessage(correcting
+        ? 'Email address updated. Check your new inbox for the verification link.'
+        : 'Verification email queued. Check your inbox.')
     } catch (failure) {
       if (!inFlight.current) return
-      if (failure.status === 409 || failure.status === 401) await refresh()
+      if (correcting && failure.fields?.email) setEmailError(failure.fields.email)
+      else if (failure.status === 409 || failure.status === 401) await refresh()
       else if (failure.status === 429) {
         const now = Date.now()
         retryUntil.current = retryDeadline(failure.retryAfter, now)
@@ -47,15 +58,24 @@ export default function VerificationRequired() {
         else setError('Too many requests. Please wait before trying again.')
       } else if (failure.status === 503) {
         setError('Email verification is currently unavailable. Please try again later.')
+      } else if (failure.code === 'INVALID_STORED_EMAIL') {
+        setError(failure.message)
       } else {
-        setError('Unable to request a verification email. Please try again.')
+        setError(correcting
+          ? 'Unable to update your email address. Please try again.'
+          : 'Unable to request a verification email. Please try again.')
       }
     } finally {
       if (inFlight.current) {
         inFlight.current = false
-        setPending(false)
+        setPending('')
       }
     }
+  }
+
+  function handleCorrection(event) {
+    event.preventDefault()
+    return requestVerification(email)
   }
 
   async function handleCheckStatus() {
@@ -82,11 +102,11 @@ export default function VerificationRequired() {
         <div className="flex flex-wrap gap-3">
           <button
             type="button"
-            onClick={handleResend}
-            disabled={pending || coolingDown}
+            onClick={() => requestVerification()}
+            disabled={Boolean(pending) || coolingDown}
             className="cursor-pointer rounded-md bg-[#D60000] px-4 py-3 font-semibold text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
           >
-            {pending ? 'Sending request…' : coolingDown ? `Resend available in ${seconds}s` : 'Resend verification email'}
+            {pending === 'resend-verification' ? 'Sending request…' : coolingDown ? `Resend available in ${seconds}s` : 'Resend verification email'}
           </button>
           <button
             type="button"
@@ -99,6 +119,30 @@ export default function VerificationRequired() {
         </div>
         {message && <p role="status" className="text-sm">{message}</p>}
         {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
+        <form onSubmit={handleCorrection} noValidate className="space-y-3 border-t border-slate-200 pt-5">
+          <label htmlFor="correct-email" className="block font-semibold">Correct your email address</label>
+          <input
+            id="correct-email"
+            type="email"
+            autoComplete="email"
+            placeholder="name@example.com"
+            value={email}
+            onChange={event => { setEmail(event.target.value); setEmailError('') }}
+            aria-invalid={Boolean(emailError)}
+            aria-describedby={[emailError && 'correct-email-error', coolingDown && 'correct-email-cooldown'].filter(Boolean).join(' ') || undefined}
+            required
+            className="w-full rounded-md border border-slate-300 px-4 py-3 outline-none focus:border-red-600 focus:ring-2 focus:ring-red-100"
+          />
+          {emailError && <p id="correct-email-error" role="alert" className="text-sm text-red-600">{emailError}</p>}
+          {coolingDown && <p id="correct-email-cooldown" className="text-sm">Try again in {seconds}s.</p>}
+          <button
+            type="submit"
+            disabled={Boolean(pending) || coolingDown}
+            className="cursor-pointer rounded-md border border-slate-300 px-4 py-3 font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {pending === 'change-email' ? 'Updating email…' : 'Update email and send link'}
+          </button>
+        </form>
       </section>
     </div>
   )

@@ -3,7 +3,9 @@ const { randomBytes } = require('node:crypto');
 const { readFile } = require('node:fs/promises');
 const { test } = require('node:test');
 const mysql = require('mysql2/promise');
-const { createStatements, prepareSchema } = require('../../infrastructure/db-initializer/init-db.cjs');
+const {
+  createStatements, prepareSchema, existingGrants, grantApplicationPrivileges,
+} = require('../../infrastructure/db-initializer/init-db.cjs');
 
 const schemaPath = `${__dirname}/../../database/init/01-schema.sql`;
 const legacyPath = `${__dirname}/fixtures/pre-email-schema.sql`;
@@ -13,6 +15,35 @@ test('the AWS initializer parser accepts the fresh email schema and rejects the 
   const statements = createStatements('njit_course_checker', schemaPath);
   assert.equal(statements.length, tables.length);
   assert.throws(() => createStatements('njit_course_checker', legacyPath), /does not match the table allowlist/);
+});
+
+test('the AWS initializer adds only the missing email column privilege and validates grouped column grants', async () => {
+  const database = 'njit_course_checker';
+  const verifier = '*' + 'A'.repeat(40);
+  const user = '`njit_app`@`%`';
+  const target = `ON \`${database}\`.\`Users\``;
+  const grants = privileges => ({
+    query: async () => [[
+      [`GRANT USAGE ON *.* TO ${user} IDENTIFIED BY PASSWORD '${verifier}' REQUIRE SSL`],
+      [`GRANT SELECT, INSERT, ${privileges} ${target} TO ${user}`],
+    ]],
+  });
+  const { current, tlsRequired } = await existingGrants(grants('UPDATE (`email_verified`)'), database, verifier);
+  assert.equal(tlsRequired, true);
+  const statements = [];
+  await grantApplicationPrivileges({ query: async sql => statements.push(sql) }, database, current);
+  assert.deepEqual(statements.filter(sql => sql.includes(target)), [
+    `GRANT UPDATE (\`email\`) ${target} TO 'njit_app'@'%'`,
+  ]);
+  for (const columns of ['`email`, `email_verified`', '`email_verified`, `email`']) {
+    const { current } = await existingGrants(grants(`UPDATE (${columns})`), database, verifier);
+    const statements = [];
+    await grantApplicationPrivileges({ query: async sql => statements.push(sql) }, database, current);
+    assert.equal(statements.some(sql => sql.includes(target)), false);
+  }
+  for (const unauthorized of ['UPDATE', 'UPDATE (`email_verified`, `password_hash`)']) {
+    await assert.rejects(existingGrants(grants(unauthorized), database, verifier), /outside its allowed table grants/);
+  }
 });
 
 test('MariaDB email migration preserves existing rows and matches the fresh initializer schema', {

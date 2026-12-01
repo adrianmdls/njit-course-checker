@@ -65,6 +65,7 @@ export async function authRequest(path, body, userId) {
     const error = new Error(data?.error || 'Request failed')
     error.status = response.status
     error.code = data?.code
+    error.fields = data?.fields
     if (response.status === 429) error.retryAfter = response.headers.get('Retry-After')
     throw error
   }
@@ -144,9 +145,9 @@ export function AuthProvider({ children }) {
       // Session revalidation on return still works if browser storage is unavailable.
     }
   }
-  async function verificationChanged() {
+  async function verificationChanged(options) {
     notifySessionChange()
-    await refresh()
+    await refresh(false, options)
   }
   async function login(identifier, password) {
     const version = ++generation.current
