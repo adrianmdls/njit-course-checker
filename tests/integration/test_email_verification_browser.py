@@ -5,9 +5,12 @@ import os
 import socket
 import subprocess
 import tempfile
+import time
 import unittest
 import uuid
 from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.request import Request, urlopen
 
 from test_pipeline import COMPOSE, ROOT, run_browser
 
@@ -36,6 +39,38 @@ class EmailVerificationBrowserTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, f"Disposable Compose {args[0]} failed\n{result.stdout}\n{result.stderr}")
             return result.stdout.strip()
 
+        def http(url, data=None):
+            request = Request(url)
+            if data is not None:
+                request = Request(url, data=json.dumps(data).encode(), headers={
+                    "Content-Type": "application/json", "Origin": settings["APP_ORIGIN"],
+                    "X-Requested-With": "NJIT-Course-Checker",
+                })
+            try:
+                response = urlopen(request, timeout=5)
+            except HTTPError as error:
+                response = error
+            with response:
+                return response.status, json.load(response)
+
+        def ready(expected):
+            deadline = time.monotonic() + 40
+            while time.monotonic() < deadline:
+                result = http(settings["APP_ORIGIN"] + "/api/ready")
+                if result == expected:
+                    return
+                time.sleep(0.25)
+            self.assertEqual(result, expected)
+
+        def sql(statement, params):
+            code = """const pool = require('./src/db');
+              pool.execute(process.argv[1], JSON.parse(process.argv[2]))
+                .then(([result]) => console.log(JSON.stringify(result))).finally(() => pool.end());"""
+            return json.loads(command("exec", "-T", "backend", "node", "-e", code, statement, json.dumps(params)))
+
+        healthy = (200, {"status": "ready", "database": "ready", "email": "ready"})
+        delayed = (503, {"status": "unavailable", "database": "ready", "email": "unavailable"})
+
         self.addCleanup(command, "down")
         config = json.loads(command("config", "--format", "json"))
         mounts = config["services"]["db"]["volumes"]
@@ -51,7 +86,12 @@ class EmailVerificationBrowserTests(unittest.TestCase):
                                    capture_output=True, text=True, timeout=600)
             self.assertEqual(build.returncode, 0, build.stderr)
         command("build", "backend", "email-worker")
-        command("up", "-d", "--no-build", "--wait", "--wait-timeout", "120", "frontend", "backend", "db", "mailpit", "email-worker")
+        command("up", "-d", "--no-build", "--wait", "--wait-timeout", "120", "frontend", "backend", "db", "mailpit")
+        ready(delayed)
+        self.assertEqual(http(settings["APP_ORIGIN"] + "/api/health"),
+                         (200, {"status": "ok", "database": "connected"}))
+        command("up", "-d", "--no-build", "--wait", "--wait-timeout", "90", "email-worker")
+        ready(healthy)
         identity = {
             "project": project,
             "origin": settings["APP_ORIGIN"],
@@ -63,6 +103,69 @@ class EmailVerificationBrowserTests(unittest.TestCase):
         browser = run_browser(["node", str(COMPOSE.with_name("email_verification_browser.mjs"))], identity, timeout=240)
         self.assertEqual(browser.returncode, 0, browser.stdout)
         print(browser.stdout, flush=True)
+
+        command("stop", "email-worker")
+        ready(delayed)
+        command("up", "-d", "--no-build", "--wait", "--wait-timeout", "90", "email-worker")
+        ready(healthy)
+        command("stop", "mailpit")
+        ready(delayed)
+        email = "readiness@example.invalid"
+        status, registration = http(settings["APP_ORIGIN"] + "/api/auth/register", {
+            "username": "readiness_fixture", "email": email, "password": "disposable-readiness-password",
+        })
+        self.assertEqual(status, 201)
+        self.assertTrue(registration["verification_email_queued"])
+        self.assertTrue(registration["email_delivery_delayed"])
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            [job] = sql("""SELECT status, attempt_count, last_error_code FROM EmailOutbox
+              WHERE email_type='verification' AND user_id=(SELECT id FROM Users WHERE email=?)""", [email])
+            if job["last_error_code"] == "EMAIL_UNAVAILABLE":
+                break
+            time.sleep(0.5)
+        self.assertEqual(job, {"status": "pending", "attempt_count": 1, "last_error_code": "EMAIL_UNAVAILABLE"})
+        sql("""INSERT INTO EmailOutbox (user_id, email_type, dedupe_key, payload, available_at, expires_at)
+          SELECT id, 'course_availability', UNHEX(SHA2('readiness-failed-fixture', 256)), '{}',
+            UTC_TIMESTAMP(6), UTC_TIMESTAMP(6) + INTERVAL 1 HOUR FROM Users WHERE email=?""", [email])
+
+        health = """fetch('http://127.0.0.1:3001/health')
+          .then(async r => console.log(JSON.stringify([r.status, await r.json()])))"""
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
+            status, worker = json.loads(command("exec", "-T", "email-worker", "node", "-e", health))
+            if worker["queue"]["pending"] >= 1 and worker["queue"]["failed"] >= 1:
+                break
+            time.sleep(0.5)
+        self.assertEqual(status, 503)
+        self.assertEqual(worker["status"], "smtp_unavailable")
+        self.assertEqual(set(worker), {"status", "queue"})
+        self.assertGreaterEqual(worker["queue"]["pending"], 1)
+        self.assertGreaterEqual(worker["queue"]["failed"], 1)
+
+        command("up", "-d", "--no-build", "mailpit")
+        ready(healthy)
+        # The worker retained its normal five-minute retry schedule during the outage.
+        # Make just the disposable fixture job due so the test can observe delivery.
+        retry = """UPDATE EmailOutbox SET available_at=UTC_TIMESTAMP(6)
+            WHERE email_type='verification' AND status='pending' AND attempt_count=1
+              AND user_id=(SELECT id FROM Users WHERE email=?)"""
+        self.assertEqual(sql(retry, [email])["affectedRows"], 1)
+        deadline = time.monotonic() + 30
+        inbox = "http://" + command("port", "mailpit", "8025")
+        messages = []
+        while time.monotonic() < deadline:
+            try:
+                _, payload = http(inbox + "/api/v1/messages")
+            except URLError:
+                time.sleep(0.25)
+                continue
+            messages = [mail for mail in payload.get("messages", []) if any(to["Address"] == email for to in mail["To"])]
+            if messages:
+                break
+            time.sleep(0.25)
+        self.assertEqual(len(messages), 1)
+        print("PASS missing and stopped workers, SMTP outage, queued-email feedback, queue counts, and recovered Mailpit delivery", flush=True)
 
 
 if __name__ == "__main__":

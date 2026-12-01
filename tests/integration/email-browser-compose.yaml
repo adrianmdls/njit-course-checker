@@ -11,6 +11,9 @@ services:
   backend:
     healthcheck:
       interval: 1s
+  email-worker:
+    healthcheck:
+      interval: 1s
   frontend:
     container_name: !reset null
     ports: !override

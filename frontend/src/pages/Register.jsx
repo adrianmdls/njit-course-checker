@@ -31,7 +31,10 @@ export default function Register() {
     try {
       const result = await authRequest('register', { username, email, password })
       navigate('/login', {
-        state: { registered: true, verificationEmailQueued: result.verification_email_queued === true },
+        state: {
+          registered: true, verificationEmailQueued: result.verification_email_queued === true,
+          emailDeliveryDelayed: result.email_delivery_delayed === true,
+        },
         replace: true,
       })
     } catch (failure) {

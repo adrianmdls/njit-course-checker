@@ -45,7 +45,9 @@ export default function Login() {
         {location.state?.registered && (
           <p role="status" className="mb-4">
             Account created. Please log in.
-            {location.state.verificationEmailQueued && ' Check your inbox for a link to verify your email address.'}
+            {location.state.verificationEmailQueued && (location.state.emailDeliveryDelayed
+              ? ' Your verification email was queued. Delivery is delayed. If the link expires before it arrives, log in and request another.'
+              : ' Check your inbox for a link to verify your email address.')}
           </p>
         )}
         {link?.token && <p className="mb-4">Log in with the account that received the verification email.</p>}

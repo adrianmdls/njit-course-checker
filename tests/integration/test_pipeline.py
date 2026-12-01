@@ -101,7 +101,12 @@ class ApplicationComposeEmailTests(unittest.TestCase):
         local_worker = local["services"]["email-worker"]
         local_smtp = {"EMAIL_FROM": "course-checker@example.invalid", "SMTP_HOST": "mailpit",
                       "SMTP_PORT": "1025", "SMTP_TLS_MODE": "none", "SMTP_USER": "", "SMTP_PASSWORD": ""}
-        self.assertEqual(set(local_worker["networks"]), {"email-db", "email"})
+        self.assertEqual(set(local_worker["networks"]), {"email-db", "email", "email-health"})
+        self.assertEqual(set(local["services"]["backend"]["networks"]), {"default", "email-health"})
+        self.assertTrue(local["networks"]["email-health"]["internal"])
+        self.assertEqual(local["services"]["backend"]["environment"]["EMAIL_WORKER_HEALTH_URL"],
+                         "http://email-worker:3001/health")
+        self.assertIn("healthcheck", local_worker)
         self.assertNotIn("email-egress", local["networks"])
         self.assertTrue(local["networks"]["email-db"]["internal"])
         self.assertTrue(local["networks"]["email"]["internal"])
@@ -129,7 +134,7 @@ class ApplicationComposeEmailTests(unittest.TestCase):
                 for name in set(services) - {"email-worker"}:
                     self.assertEqual(services[name], local["services"][name])
                     self.assertTrue(smtp.keys().isdisjoint(services[name].get("environment", {})))
-                self.assertEqual(set(worker["networks"]), {"email-db", "email", "email-egress"})
+                self.assertEqual(set(worker["networks"]), {"email-db", "email", "email-health", "email-egress"})
                 self.assertEqual(worker["depends_on"], local_worker["depends_on"])
                 self.assertEqual(worker["environment"], {**local_worker["environment"], **smtp})
                 self.assertFalse(worker.get("ports"))

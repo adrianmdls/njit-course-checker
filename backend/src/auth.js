@@ -28,7 +28,7 @@ async function insertUser(db, username, email, hash) {
   }
 }
 
-module.exports = async function createAuth(pool) {
+module.exports = async function createAuth(pool, { emailDeliveryReady = async () => true } = {}) {
   const production = process.env.APP_ENV === 'production';
   if (!['development', 'production'].includes(process.env.APP_ENV)) throw new Error('Set APP_ENV');
   const origin = new URL(process.env.APP_ORIGIN).origin;
@@ -92,8 +92,11 @@ module.exports = async function createAuth(pool) {
   });
   async function sessionUser(user) {
     return user.email_verification_required
-      ? { ...user, verification_cooldown_ms: await readVerificationCooldown(pool, user.id) }
+      ? { ...user, verification_cooldown_ms: await readVerificationCooldown(pool, user.id), ...await deliveryHint() }
       : user;
+  }
+  async function deliveryHint() {
+    return verificationKey && !await emailDeliveryReady() ? { email_delivery_delayed: true } : {};
   }
   const hashOptions = { type: argon2.argon2id, memoryCost: 19456, timeCost: 2, parallelism: 1 };
   const dummyHash = await argon2.hash(crypto.randomBytes(32), hashOptions);
@@ -160,6 +163,7 @@ module.exports = async function createAuth(pool) {
     res.status(201).json({
       message: 'Account created. Please log in.',
       verification_email_queued: Boolean(verificationKey),
+      ...await deliveryHint(),
     });
   });
   function requireVerificationEnabled(req, res, next) {

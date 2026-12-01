@@ -21,11 +21,23 @@ in `.env`. A restart reuses the existing container configuration.
 
 ```sh
 curl -fsS http://localhost:8080/api/health
+curl --fail-with-body http://localhost:8080/api/ready
 ```
 
 A healthy response means Express can query MariaDB. Check `data/checker.log`
 after a scheduled slot to see whether the checker has fetched and saved sections.
 Use `docker compose logs checker` if the checker fails before its log is available.
+
+Deployment readiness also checks the application schema, grants, and enabled
+email delivery. If `/api/ready` reports email unavailable while the database
+is ready, check the worker health and logs. Pending and failed are aggregate
+outbox counts. A failed job remains counted until retention cleanup.
+
+```bash
+docker compose --profile email ps email-worker
+docker compose --profile email exec -T email-worker node -e \
+  "fetch('http://127.0.0.1:3001/health').then(r => r.text()).then(console.log)"
+```
 
 MariaDB uses the named `mariadb_data` volume. **`docker compose down -v` deletes
 that volume and its data.** Keep `data/` too. It holds the checker's logs and

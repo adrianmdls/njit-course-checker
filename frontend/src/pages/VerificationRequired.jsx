@@ -37,6 +37,13 @@ export default function VerificationRequired() {
     return () => clearInterval(timer)
   }, [coolingDown])
 
+  const deliveryDelayed = user.email_delivery_delayed === true
+  useEffect(() => {
+    if (!deliveryDelayed) return
+    const timer = setInterval(() => refresh(false, { background: true }), 15000)
+    return () => clearInterval(timer)
+  }, [deliveryDelayed, refresh])
+
   async function requestVerification(replacementEmail) {
     if (inFlight.current || Date.now() < deadline) return
     const correcting = replacementEmail !== undefined
@@ -131,6 +138,11 @@ export default function VerificationRequired() {
           </button>
         </div>
         {queueStatus && <p role="status" className="text-sm">{queueStatus}</p>}
+        {deliveryDelayed && (
+          <p role="status" className="text-sm">
+            Verification email delivery is delayed. If your link expires before it arrives, request a new email once delivery resumes.
+          </p>
+        )}
         {message && <p role="status" className="text-sm">{message}</p>}
         {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
         <form onSubmit={handleCorrection} noValidate className="space-y-3 border-t border-slate-200 pt-5">

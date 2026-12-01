@@ -10,6 +10,7 @@ See the [root README](../README.md#quick-start) to start the stack.
 | Method | Path | Request or result |
 |---|---|---|
 | GET | `/api/health` | Runs `SELECT 1`. Returns `200` when connected or `503` on failure. |
+| GET | `/api/ready` | Deployment readiness. Returns `200` when application database checks pass and the enabled worker is ready, or `503` with a coarse database and email status. |
 | POST | `/api/auth/register` | JSON with `username`, `email`, and `password`. Returns `201` with `message` and the boolean `verification_email_queued`. |
 | POST | `/api/auth/login` | JSON with `identifier` (username or email) and `password`. Returns the user and a session cookie on success or `401` for invalid credentials. |
 | GET | `/api/auth/me` | Returns the session user or `401` for a missing or expired session. |
@@ -284,14 +285,51 @@ section activity, status, and revision. A newer observation can make a queued
 job stale before it is sent. Course emails include the watchlist link and a
 reminder that availability may change.
 
+### Database startup and readiness
+
+Express validates the application schema and account before opening its HTTP
+listener. The probes check writable mode, columns, InnoDB tables, key constraints, and required
+write privileges using `EXPLAIN` without executing writes. Migration 06 includes
+schema used by department sync and watchlists even when delivery is disabled.
+With email enabled, the probes also require the verification and outbox writes.
+If startup fails, check the named table or operation in the backend log and
+repair the migration or restore the documented grants as a database operator.
+The backend does not apply migrations or grant permissions.
+
+`/api/health` remains the Compose liveness check. `/api/ready` rechecks the
+database and reports enabled email as unavailable if the worker cannot be
+reached or reports an unhealthy state. A delivery outage leaves the app
+available for sign-in, existing verification links, and queueing new requests.
+Registration and the verification page show delay guidance while delivery
+is unavailable. Readiness caches database results for 10 seconds and worker
+results for five seconds.
+
 ### Email worker
 
 Run `node src/email-worker.js` as a standalone process. It shares the backend
-image and database TLS settings. There is no HTTP listener. A dedicated MariaDB
+image and database TLS settings. A dedicated MariaDB
 connection owns the `njit:email-worker:<DB_NAME>` advisory lock for the life of
 the worker. A second worker exits successfully without consuming jobs. Connection
 or lock loss stops the worker. SIGTERM and SIGINT stop polling and allow up to
 60 seconds for in-flight work and database shutdown.
+
+The worker validates its read and write privileges before processing, monitors
+database lock ownership and loop progress, and checks SMTP connectivity,
+TLS and authentication without sending an email. It repeats the SMTP check
+and samples queue counts every 15 seconds while the loop is making progress.
+The private `GET /health` endpoint reports `ready`, `disabled`, `unavailable`,
+`stopping`, or `smtp_unavailable` and aggregate pending and failed job counts.
+Failed counts cover retained jobs. Health returns `503` during startup, shutdown,
+stalled polling, or SMTP failure. Ordinary send attempts keep their existing
+backoff and deadlines. Health probes consume no delivery attempts.
+
+Health defaults to `127.0.0.1:3001` for colocated processes such as systemd
+services. Configure `EMAIL_WORKER_HEALTH_HOST` and `EMAIL_WORKER_HEALTH_PORT`
+on the worker and `EMAIL_WORKER_HEALTH_URL` on Express when they run on
+separate hosts or tasks. Keep this listener private. Compose connects Express
+and the worker over an internal network and publishes no worker port. Its
+worker health check uses the same endpoint. SMTP configuration and credentials
+stay in the worker environment.
 
 The worker checks for the oldest due job every five seconds when idle and drains
 additional due jobs sequentially. It records the attempt and schedules a retry

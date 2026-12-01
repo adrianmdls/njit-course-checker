@@ -10,6 +10,29 @@ const alert = host => host.find(node => node.props.role === 'alert').props.child
 const submit = host => host.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
 const resendButton = host => host.find(node => node.type === 'button').props
 
+test('delivery delays show guidance while preserving resend and clear when the worker recovers', async () => {
+  let checkDelivery
+  const auth = { user: { ...user, email_delivery_delayed: true }, async refresh(denied, options) {
+    assert.equal(denied, false)
+    assert.equal(options.background, true)
+    auth.user = user
+  } }
+  const harness = await componentHarness(assert.fail, auth, {
+    setInterval: (callback, interval) => {
+      assert.equal(interval, 15000)
+      checkDelivery = callback
+    },
+    clearInterval: () => { checkDelivery = undefined },
+  })
+  const host = await harness.mount(requiredPage, 'default')
+  assert.equal(resendButton(host).disabled, false)
+  assert.match(host.find(node => node.props.role === 'status').props.children.join(''), /delivery is delayed/)
+  await checkDelivery()
+  host.render()
+  assert.throws(() => host.find(node => node.props.role === 'status'), /Element not found/)
+  assert.equal(checkDelivery, undefined)
+})
+
 test('the manual verification check shows pending and still-unverified status', async () => {
   const session = deferred()
   const harness = await componentHarness(assert.fail, { user, refresh: (_denied, options) => {
