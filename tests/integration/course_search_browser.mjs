@@ -160,8 +160,36 @@ try {
     assert.ok(await evaluate(`document.querySelector('button[type=submit]').disabled`))
     assert.ok(await evaluate(`document.querySelector('#search-term').disabled`))
     assert.equal(requests.length, 0)
+    const documentStart = await evaluate('performance.timeOrigin')
+    await send('Network.setBlockedURLs', { urls: [`${origin}/api/courses/options`] })
+    await evaluate(`button('Refresh catalog').click()`)
+    await waitFor(`document.querySelector('[role=alert]')?.textContent.includes('Unable to load') && !button('Refresh catalog')?.disabled`)
+    await send('Network.setBlockedURLs', { urls: [] })
+
+    const observation = await fetch(`${origin}/api/internal/sync/department`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: 'Bearer integration-only-checker-token' },
+      body: JSON.stringify({
+        subject: 'CS', term: '202710',
+        sections: [{
+          course: 'CS 100', title: 'Introduction', crn: '12345', section: '001',
+          status: 'OPEN', max_enrollment: 30, current_enrollment: 20,
+        }],
+      }),
+      signal: AbortSignal.timeout(5000),
+    })
+    assert.equal(observation.status, 200)
+    assert.ok(await evaluate(`document.getElementById('search-department').disabled`))
+    await evaluate(`button('Refresh catalog').click()`)
+    await waitFor(`document.querySelector('#search-term').value === '202710' && !document.querySelector('#search-department').disabled`)
+    assert.equal(await evaluate('performance.timeOrigin'), documentStart)
+    assert.equal(requests.length, 0, 'refresh does not submit a search')
+    await evaluate(`selectDepartment('CS')`)
+    await waitFor(`!document.querySelector('button[type=submit]').disabled`)
+    await evaluate(`document.querySelector('button[type=submit]').click()`)
+    await waitFor(`document.querySelector('tbody')?.textContent.includes('12345')`)
     assert.deepEqual(errors, [])
-    console.log('PASS empty local catalog: explanatory message, disabled search, no course search requests')
+    console.log('PASS empty catalog, failed refresh recovery, and searching newly ingested data without navigation')
   } else {
   await waitFor(`Boolean(document.querySelector('#search-term option[value="202710"]'))`)
   assert.ok(await evaluate(`document.querySelector('button[type=submit]').disabled`))
