@@ -195,6 +195,22 @@ test('the route guard directs users according to the server verification require
   }
 })
 
+test('the protected route outlet changes key when a verified account changes', async () => {
+  const auth = { user }
+  const harness = await componentHarness(assert.fail, auth)
+  const host = await harness.mount('../src/auth.jsx', 'RequireAuth')
+  assert.equal(host.tree.type, 'Outlet')
+  assert.equal(host.tree.props.key, user.id)
+  auth.user = { ...user, id: 2 }
+  host.render()
+  assert.equal(host.tree.type, 'Outlet')
+  assert.equal(host.tree.props.key, 2)
+  auth.user = null
+  host.render()
+  assert.equal(host.tree.props.to, '/login')
+  host.unmount()
+})
+
 test('login resolves incomplete verification policy through /me and rejects an invalid session response', async () => {
   const restricted = { ...user, email_verification_required: true }
   for (const [loginUser, sessionUser] of [

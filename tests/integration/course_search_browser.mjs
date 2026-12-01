@@ -59,8 +59,8 @@ try {
     pending.set(++id, { resolve, reject })
     ws.send(JSON.stringify({ id, method, params }))
   })
-  const evaluate = async expression => {
-    const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+  const evaluate = async (expression, userGesture = false) => {
+    const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture })
     if (result.exceptionDetails) throw new Error(JSON.stringify(result.exceptionDetails))
     return result.result.value
   }
@@ -77,10 +77,10 @@ try {
   await send('Page.enable')
   // Helpers dispatch real UI events. No requests or responses are mocked.
   await send('Page.addScriptToEvaluateOnNewDocument', { source: `
-    window.setField = (id,value) => {
-      const node = document.getElementById(id)
-      Object.getOwnPropertyDescriptor(node.tagName==='SELECT' ? HTMLSelectElement.prototype : HTMLInputElement.prototype,'value').set.call(node,value)
-      node.dispatchEvent(new Event(node.tagName==='SELECT' ? 'change' : 'input',{bubbles:true}))
+    window.setField = (id,value,tab=window) => {
+      const node = tab.document.getElementById(id)
+      Object.getOwnPropertyDescriptor(node.tagName==='SELECT' ? tab.HTMLSelectElement.prototype : tab.HTMLInputElement.prototype,'value').set.call(node,value)
+      node.dispatchEvent(new tab.Event(node.tagName==='SELECT' ? 'change' : 'input',{bubbles:true}))
     }
     window.button = text => [...document.querySelectorAll('button')].find(node=>node.textContent.trim()===text)
     window.selectDepartment = async code => {
@@ -91,8 +91,8 @@ try {
     }
 
   ` })
+  const username = `browser_${Date.now()}`
   if (process.argv[3] !== 'empty') {
-    const username = `browser_${Date.now()}`
     await send('Page.navigate', { url: `${origin}/register` })
     await waitFor(`Boolean(document.getElementById('register-confirm'))`)
     await evaluate(`setField('register-username',${JSON.stringify(username)}); setField('register-email',${JSON.stringify(`${username}@example.invalid`)}); setField('register-password','browser-only-test-password'); setField('register-confirm','browser-only-test-password')`)
@@ -346,8 +346,32 @@ try {
   assert.ok(await evaluate(`[...document.querySelectorAll('tbody tr')].every(row=>row.children[5].textContent.trim()==='Cancelled')`))
   await evaluate(`setField('search-number','99999'); setField('search-status','')`)
   await evaluate(`document.querySelector('button[type=submit]').click()`)
-  await waitFor(`document.body.textContent.includes('No matching course sections found')`)
-  assert.ok(await evaluate(`button('Previous').disabled && button('Next').disabled`))
+  await waitFor(`[...document.querySelectorAll('[role=status]')].some(node=>node.textContent.includes('No matching course sections found'))`)
+  assert.ok(await evaluate(`!document.querySelector('table') && !document.querySelector('nav[aria-label="Search results pagination"]')`))
+  const searchesBeforeRestore = requests.length
+  await evaluate(`button('Watchlist').click()`)
+  await waitFor(`!document.getElementById('search-term')`)
+  await evaluate(`button('Search Courses').click()`)
+  await waitFor(`document.querySelector('#search-department')?.value==='CS — Computer Science'`)
+  assert.equal(await evaluate(`document.getElementById('search-term').value`), '202710')
+  await evaluate(`setField('search-term','202795')`)
+  await evaluate(`selectDepartment('IT')`)
+  await evaluate(`setField('search-number','100'); setField('search-status','CLOSED'); setField('search-sort','crn'); setField('search-order','desc')`)
+  await evaluate(`button('Clear filters').click()`)
+  const cleared = `document.getElementById('search-term')?.value==='202795'
+    && document.getElementById('search-department').value==='' && document.querySelector('button[type=submit]').disabled`
+  await waitFor(cleared)
+  assert.deepEqual(await evaluate(`['number','status','sort','order'].map(id=>document.getElementById('search-'+id).value)`),
+    ['', '', 'course', 'asc'])
+  await evaluate(`button('Watchlist').click()`)
+  await waitFor(`!document.getElementById('search-term')`)
+  await evaluate(`button('Search Courses').click()`)
+  await waitFor(cleared)
+  await send('Page.reload')
+  await waitFor(`location.pathname==='/dashboard' && Boolean(button('Search Courses'))`)
+  await evaluate(`button('Search Courses').click()`)
+  await waitFor(cleared)
+  assert.equal(requests.length, searchesBeforeRestore, 'restoring and clearing preferences never submit a search')
   // Real watchlist persistence, stored status, retryable loading/removal errors.
   await evaluate(`button('Watchlist').click()`)
   await waitFor(`document.querySelectorAll('tbody tr').length===1 && !document.body.textContent.includes('Loading your watchlist')`)
@@ -463,6 +487,30 @@ try {
   await waitFor(`document.body.textContent.includes('Your watchlist is empty.')`)
   await send('Page.reload')
   await waitFor(`location.pathname==='/dashboard' && document.body.textContent.includes('Your watchlist is empty.')`)
+  // Signing in through another tab replaces the shared session while search is open.
+  const searchesBeforeSwitch = requests.length
+  await evaluate(`button('Search Courses').click()`)
+  await waitFor(`document.getElementById('search-department')?.value==='CS — Computer Science'`)
+  assert.ok(await evaluate(`Boolean(window.accountTab=window.open('/login','_blank'))`, true))
+  await waitFor(`Boolean(accountTab.document.getElementById('password'))`)
+  await evaluate(`setField('username',${JSON.stringify(username)},accountTab);
+    setField('password','browser-only-test-password',accountTab);
+    accountTab.document.querySelector('button[type=submit]').click()`)
+  await waitFor(`accountTab.location.pathname==='/dashboard' && !document.getElementById('search-department') && Boolean(button('Search Courses'))`)
+  await evaluate(`accountTab.close(); button('Search Courses').click()`)
+  await waitFor(`document.getElementById('search-term')?.value==='202795'`)
+  assert.equal(await evaluate(`document.getElementById('search-department').value`), '')
+  await evaluate(`selectDepartment('IT')`)
+  await evaluate(`button('Logout').click()`)
+  await waitFor(`location.pathname==='/login' && Boolean(document.getElementById('password'))`)
+  await evaluate(`setField('username','course_search_fixture'); setField('password','integration-only-search-password');
+    document.querySelector('button[type=submit]').click()`)
+  await waitFor(`location.pathname==='/dashboard' && Boolean(button('Search Courses'))`)
+  await evaluate(`button('Search Courses').click()`)
+  await waitFor(`document.getElementById('search-term')?.value==='202710'
+    && document.getElementById('search-department').value==='CS — Computer Science'`)
+  assert.equal(requests.length, searchesBeforeSwitch, 'switching accounts and restoring preferences never submit a search')
+  await evaluate(`button('Watchlist').click()`)
   // Expire the actual database session; leave its signed browser cookie intact.
   execFileSync('docker', ['exec', backendContainer, 'node', '-e',
     "const pool=require('./src/db'); pool.query('UPDATE sessions SET expires=1').finally(()=>pool.end())"], { timeout: 15000 })
@@ -471,7 +519,7 @@ try {
   await waitFor(`location.pathname==='/login' && Boolean(document.getElementById('password'))`)
   assert.deepEqual(errors, [])
   assert.ok(requests.every(url => url.searchParams.get('subject')), 'every search specifies a department')
-  console.log('PASS real React → Nginx → Express → MariaDB: catalog options/retry, mandatory departments, term switching, Spring search, parameters, rows, statuses/nulls, persistent Add/reload/Remove, inactive watch/search, watchlist retries, duplicate-click protection, pagination, empty results, session expiry')
+  console.log('PASS real React → Nginx → Express → MariaDB: catalog options/retry, account-scoped preferences and persistent clear, mandatory departments, term switching, search parameters, persistent watchlist, pagination, empty results, session expiry')
   }
 } finally {
   ws?.close()

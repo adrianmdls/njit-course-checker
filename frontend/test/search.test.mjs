@@ -4,24 +4,46 @@ import { componentHarness, deferred, reply } from './component-harness.mjs'
 
 const section = { id: 7, course: 'CS 100', crn: '01234', status: 'OPEN' }
 const result = { sections: [section], pagination: { limit: 50, offset: 0, total: 75 } }
+const catalog = { terms: [
+  { code: '202710', departments: ['CS', 'IT', 'MATH', 'ZZZ'] }, { code: '202690', departments: ['IT'] },
+] }
 const field = (host, id) => host.find(node => node.props.id === id)
 const button = (host, text) => host.find(node => node.type === 'button' && node.props.children.includes(text))
 const submit = host => host.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
-async function setup() {
+const message = (host, role, text) => host.find(node => node.props.role === role && node.props.children.join('').includes(text))
+
+function preferenceStorage(entries = []) {
+  const values = new Map(entries.map(([id, value]) => [String(id), value]))
+  const writes = []
+  const userKey = key => {
+    assert.match(key, /^njit:course-search:v1:\d+$/)
+    return key.split(':').at(-1)
+  }
+  const window = { localStorage: {
+    getItem(key) { return values.get(userKey(key)) ?? null },
+    setItem(key, value) {
+      const id = userKey(key)
+      values.set(id, value)
+      writes.push([id, JSON.parse(value)])
+    },
+  } }
+  return { window, writes, values }
+}
+
+async function setup({ window, auth, fetchOptions = () => Promise.resolve(reply(200, catalog)) } = {}) {
   const requests = [], added = []
   const harness = await componentHarness((url, options) => {
-    if (url.endsWith('/options')) return Promise.resolve(reply(200, { terms: [
-      { code: '202710', departments: ['CS', 'IT', 'MATH', 'ZZZ'] }, { code: '202690', departments: ['IT'] },
-    ] }))
+    if (url.endsWith('/options')) return fetchOptions()
     const request = { url, options, ...deferred() }
     requests.push(request)
     return request.promise
-  })
-  const host = await harness.mount('../src/components/SearchCourses.jsx', 'default', {
+  }, auth, window ? { window } : undefined)
+  const mount = () => harness.mount('../src/components/SearchCourses.jsx', 'default', {
     courses: [], watchlistReady: true, pendingId: null, onAdd: row => added.push(row),
   })
+  const host = await mount()
   await host.flush()
-  return { host, requests, added }
+  return { host, requests, added, mount }
 }
 async function select(host, id, value) {
   field(host, id).props.onChange({ target: { value } })
@@ -46,6 +68,199 @@ test('search requires an explicitly selected department from the current catalog
   assert.equal(button(host, 'Search Courses').props.disabled, false)
   submit(host)
   assert.equal(new URL(requests[0].url, 'http://test.invalid').searchParams.get('subject'), 'CS')
+  host.unmount()
+})
+
+test('preferences restore after options load and follow the authenticated account across mounts', async () => {
+  const { window, writes } = preferenceStorage()
+  const auth = { user: { id: 1, username: 'watcher' }, refresh() {} }
+  const { host, requests, mount } = await setup({ window, auth })
+  assert.equal(field(host, 'search-term').props.value, '202710')
+  assert.equal(field(host, 'search-department').props.value, '')
+  assert.deepEqual(writes, [])
+  await select(host, 'search-term', '202690')
+  await select(host, 'search-department', 'IT')
+  await typeDepartment(host, 'draft department')
+  assert.deepEqual(writes, [
+    ['1', { term: '202690', department: '' }],
+    ['1', { term: '202690', department: 'IT' }],
+  ])
+  submit(host)
+  host.unmount()
+
+  auth.user = { id: 2, username: 'watcher' }
+  const other = await mount()
+  await other.flush()
+  assert.equal(field(other, 'search-term').props.value, '202710')
+  assert.equal(field(other, 'search-department').props.value, '')
+  await select(other, 'search-department', 'CS')
+  assert.deepEqual(writes.at(-1), ['2', { term: '202710', department: 'CS' }])
+  other.unmount()
+
+  auth.user = { id: 1, username: 'renamed' }
+  const returning = await mount()
+  assert.equal(field(returning, 'search-term').props.value, '')
+  assert.equal(field(returning, 'search-department').props.value, '')
+  await returning.flush()
+  assert.equal(field(returning, 'search-term').props.value, '202690')
+  assert.equal(field(returning, 'search-department').props.value, 'IT — Information Technology')
+  assert.equal(requests.length, 0)
+  returning.unmount()
+})
+
+test('a valid department is remembered when the user changes to a term that also offers it', async () => {
+  const { window, writes } = preferenceStorage()
+  const { host } = await setup({ window })
+  await select(host, 'search-department', 'IT')
+  await select(host, 'search-term', '202690')
+  assert.deepEqual(writes.at(-1), ['1', { term: '202690', department: 'IT' }])
+  host.unmount()
+})
+
+for (const [name, saved, expectedTerm, options] of [
+  ['a removed term', '{"term":"202590","department":"CS"}', '202710', catalog],
+  ['a removed department', '{"term":"202690","department":"CS"}', '202690', catalog],
+  ['malformed JSON', '{', '202710', catalog],
+  ['malformed fields', '{"term":202690,"department":["IT"]}', '202710', catalog],
+  ['an empty catalog', '{"term":"202690","department":"IT"}', '', { terms: [] }],
+]) {
+  test(`options validation falls back safely for ${name} without rewriting storage`, async () => {
+    const { window, writes, values } = preferenceStorage([[1, saved]])
+    const { host, requests } = await setup({ window, fetchOptions: () => Promise.resolve(reply(200, options)) })
+    assert.equal(field(host, 'search-term').props.value, expectedTerm)
+    assert.equal(field(host, 'search-department').props.value, '')
+    assert.equal(button(host, 'Search Courses').props.disabled, true)
+    submit(host)
+    assert.equal(requests.length, 0)
+    assert.equal(values.get('1'), saved)
+    assert.deepEqual(writes, [])
+    if (!options.terms.length) {
+      assert.ok(message(host, 'status', 'No searchable local catalog data'))
+      assert.equal(button(host, 'Refresh catalog').props.disabled, false)
+    }
+    host.unmount()
+  })
+}
+
+test('initial options failures keep saved preferences available for a successful retry', async () => {
+  const { window, writes } = preferenceStorage([[1, '{"term":"202690","department":"IT"}']])
+  let pending = deferred()
+  const { host, requests } = await setup({ window, fetchOptions: () => pending.promise })
+  assert.ok(message(host, 'status', 'Loading available terms and departments'))
+  assert.equal(field(host, 'search-term').props.value, '')
+  pending.resolve(reply(503))
+  await host.flush()
+  assert.ok(message(host, 'alert', 'Unable to load available terms'))
+  assert.equal(button(host, 'Search Courses').props.disabled, true)
+  pending = deferred()
+  const malformed = button(host, 'Retry catalog options').props.onClick()
+  pending.resolve(reply(200, { terms: [{ code: '202690' }] }))
+  await malformed
+  await host.flush()
+  assert.ok(message(host, 'alert', 'Unable to load available terms'))
+
+  pending = deferred()
+  const retry = button(host, 'Retry catalog options').props.onClick()
+  pending.resolve(reply(200, catalog))
+  await retry
+  await host.flush()
+  assert.equal(field(host, 'search-term').props.value, '202690')
+  assert.equal(field(host, 'search-department').props.value, 'IT — Information Technology')
+  assert.deepEqual(writes, [])
+  assert.equal(requests.length, 0)
+  host.unmount()
+})
+
+for (const access of ['get storage', 'read', 'write']) {
+  test(`search and clear still work when browser storage throws on ${access}`, async () => {
+    const unavailable = () => { throw new Error('Storage unavailable') }
+    const window = access === 'get storage' ? { get localStorage() { return unavailable() } } : {
+      localStorage: {
+        getItem: access === 'read' ? unavailable : () => '{"term":"202690","department":"IT"}',
+        setItem: access === 'write' ? unavailable : () => {},
+      },
+    }
+    const { host, requests } = await setup({ window })
+    assert.equal(field(host, 'search-term').props.value, access === 'write' ? '202690' : '202710')
+    await select(host, 'search-department', 'IT')
+    submit(host)
+    assert.equal(requests.length, 1)
+    button(host, 'Clear filters').props.onClick()
+    await host.flush()
+    assert.equal(field(host, 'search-department').props.value, '')
+    assert.equal(requests[0].options.signal.aborted, true)
+    assert.equal(requests.length, 1)
+    host.unmount()
+  })
+}
+
+test('Clear filters resets the current page and draft and persists the term with a blank department', async () => {
+  const { window, writes } = preferenceStorage()
+  const { host, requests, mount } = await setup({ window })
+  for (const [id, value] of [['search-term', '202690'], ['search-department', 'IT'],
+    ['search-number', '100'], ['search-status', 'OPEN'], ['search-sort', 'crn'], ['search-order', 'desc']]) {
+    await select(host, id, value)
+  }
+  submit(host)
+  requests[0].resolve(reply(200, result))
+  await host.flush()
+  button(host, 'Next').props.onClick()
+  await host.flush()
+  requests[1].resolve(reply(200, { ...result, pagination: { ...result.pagination, offset: 50 } }))
+  await host.flush()
+  assert.equal(button(host, 'Previous').props.disabled, false)
+  field(host, 'search-department').props.onFocus()
+  await host.flush()
+  await keyDepartment(host, 'ArrowDown')
+
+  assert.equal(button(host, 'Clear filters').props.type, 'button')
+  button(host, 'Clear filters').props.onClick()
+  await host.flush()
+  for (const [id, value] of [['search-term', '202690'], ['search-department', ''],
+    ['search-number', ''], ['search-status', ''], ['search-sort', 'course'], ['search-order', 'asc']]) {
+    assert.equal(field(host, id).props.value, value)
+  }
+  assert.equal(field(host, 'search-department').props['aria-expanded'], false)
+  assert.equal(field(host, 'search-department').props['aria-activedescendant'], undefined)
+  assert.equal(button(host, 'Search Courses').props.disabled, true)
+  assert.throws(() => button(host, 'Previous'), /Element not found/)
+  assert.ok(host.find(node => node.props.children.includes('Select a department to search.')))
+  assert.deepEqual(writes.at(-1), ['1', { term: '202690', department: '' }])
+  submit(host)
+  assert.equal(requests.length, 2)
+  host.unmount()
+
+  const reopened = await mount()
+  await reopened.flush()
+  assert.equal(field(reopened, 'search-term').props.value, '202690')
+  assert.equal(field(reopened, 'search-department').props.value, '')
+  await select(reopened, 'search-department', 'IT')
+  submit(reopened)
+  assert.deepEqual(Object.fromEntries(new URL(requests[2].url, 'http://test.invalid').searchParams), {
+    term: '202690', subject: 'IT', sort: 'course', order: 'asc', limit: '50', offset: '0',
+  })
+  reopened.unmount()
+})
+
+test('a clear during pending search and options responses stays cleared when they settle', async () => {
+  const { window, writes } = preferenceStorage([[1, '{"term":"202710","department":"CS"}']])
+  const auth = { user: { id: 1 }, refresh() {} }
+  let options = Promise.resolve(reply(200, catalog))
+  const { host, requests } = await setup({ window, auth, fetchOptions: () => options })
+  submit(host)
+  await host.flush()
+  const delayedOptions = deferred()
+  options = delayedOptions.promise
+  auth.refresh = () => {}
+  host.render()
+  button(host, 'Clear filters').props.onClick()
+  assert.equal(requests[0].options.signal.aborted, true)
+  delayedOptions.resolve(reply(200, catalog))
+  requests[0].resolve(reply(200, result))
+  await host.flush()
+  assert.equal(field(host, 'search-department').props.value, '')
+  assert.throws(() => button(host, 'Add'), /Element not found/)
+  assert.deepEqual(writes, [['1', { term: '202710', department: '' }]])
   host.unmount()
 })
 
@@ -122,7 +337,8 @@ test('old fetch response cannot restore previous-term results even when abort is
   await host.flush()
   requests[0].resolve(reply(200, result)); await host.flush()
   assert.throws(() => button(host, 'Add'), /Element not found/)
-  assert.equal(button(host, 'Next').props.disabled, true)
+  assert.throws(() => button(host, 'Next'), /Element not found/)
+  assert.ok(message(host, 'status', 'No matching course sections found'))
   host.unmount()
 })
 
@@ -163,7 +379,7 @@ for (const delayedBody of [false, true]) {
     else requests[1].resolve(reply(200, result))
     await host.flush()
     assert.throws(() => button(host, 'Add'), /Element not found/)
-    assert.equal(button(host, 'Next').props.disabled, true)
+    assert.throws(() => button(host, 'Next'), /Element not found/)
     host.unmount()
   })
 }
@@ -177,6 +393,50 @@ test('same-term pagination and watchlist Add retain the section identity', async
   button(host, 'Next').props.onClick()
   assert.equal(new URL(requests[1].url, 'http://test.invalid').searchParams.get('offset'), '50')
   requests[1].resolve(reply(200, result)); await host.flush()
+  host.unmount()
+})
+
+test('search loading, failures, and zero matches have distinct messages', async () => {
+  const { host, requests } = await setup()
+  await select(host, 'search-department', 'CS')
+  submit(host)
+  await host.flush()
+  assert.ok(message(host, 'status', 'Loading course sections'))
+  requests[0].resolve(reply(503))
+  await host.flush()
+  assert.ok(message(host, 'alert', 'Course search is temporarily unavailable'))
+  assert.throws(() => message(host, 'status', 'No matching course sections found'), /Element not found/)
+  submit(host)
+  requests[1].resolve(reply(200, { sections: [], pagination: { limit: 50, offset: 0, total: 0 } }))
+  await host.flush()
+  assert.ok(message(host, 'status', 'Try changing the course number or status'))
+  assert.throws(() => message(host, 'alert', 'Course search'), /Element not found/)
+  assert.throws(() => host.find(node => node.type === 'table' || node.type === 'nav'), /Element not found/)
+  host.unmount()
+})
+
+test('an empty later page allows going back with the submitted filters even after editing the draft', async () => {
+  const { host, requests } = await setup()
+  await select(host, 'search-department', 'CS')
+  await select(host, 'search-number', '100')
+  await select(host, 'search-status', 'OPEN')
+  submit(host)
+  requests[0].resolve(reply(200, result))
+  await host.flush()
+  await select(host, 'search-number', '200')
+  await select(host, 'search-status', 'CLOSED')
+  button(host, 'Next').props.onClick()
+  const page = new URL(requests[1].url, 'http://test.invalid')
+  assert.equal(page.searchParams.get('offset'), '50')
+  assert.equal(page.searchParams.get('query'), '100')
+  assert.equal(page.searchParams.get('status'), 'OPEN')
+  requests[1].resolve(reply(200, { sections: [], pagination: { limit: 50, offset: 50, total: 48 } }))
+  await host.flush()
+  assert.ok(message(host, 'status', 'No course sections are available on this page'))
+  assert.equal(button(host, 'Next').props.disabled, true)
+  assert.equal(button(host, 'Previous').props.disabled, false)
+  button(host, 'Previous').props.onClick()
+  assert.equal(requests[2].url, requests[0].url)
   host.unmount()
 })
 

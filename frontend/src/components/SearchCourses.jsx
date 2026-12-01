@@ -9,13 +9,36 @@ import CourseAvailabilityInfo from './CourseAvailabilityInfo'
 
 const filterControlClass = 'h-12 w-full min-w-0 rounded-md border border-slate-300 bg-white px-4 text-base text-slate-900 outline-none focus:border-red-700 focus:ring-2 focus:ring-red-700/20 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-500'
 
+const preferenceKey = userId => `njit:course-search:v1:${userId}`
+
+function readPreference(userId) {
+  if (!Number.isSafeInteger(userId) || userId <= 0) return null
+  try {
+    const saved = JSON.parse(window.localStorage.getItem(preferenceKey(userId)))
+    if (typeof saved?.term === 'string' && typeof saved.department === 'string') return saved
+  } catch {
+    // Search still works if storage is unavailable or the saved entry is malformed.
+  }
+  return null
+}
+
+function savePreference(userId, term, department) {
+  if (!Number.isSafeInteger(userId) || userId <= 0) return
+  try {
+    window.localStorage.setItem(preferenceKey(userId), JSON.stringify({ term, department }))
+  } catch {
+    // Keep the current selection in memory if storage is unavailable.
+  }
+}
+
 function FilterChevron() {
   return <ChevronDown size={18} aria-hidden="true"
     className="pointer-events-none absolute top-1/2 right-4 -translate-y-1/2 text-slate-500" />
 }
 
 export default function SearchCourses({ courses, onAdd, watchlistReady, pendingId }) {
-  const { refresh } = useAuth()
+  const { user, refresh } = useAuth()
+  const userId = user?.id
   const [term, setTerm] = useState('')
   const [options, setOptions] = useState(null)
   const [optionsError, setOptionsError] = useState('')
@@ -37,7 +60,8 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
   const [error, setError] = useState('')
   const activeRequest = useRef(null)
   const optionsRequest = useRef(null)
-  const selection = useRef({ term, department })
+  const selection = useRef({ term: '', department: '' })
+  const restoredPreferences = useRef(false)
   const selectedTerm = options?.terms.find(entry => entry.code === term)
   const departments = selectedTerm?.departments ?? []
   const canSearch = Boolean(selectedTerm) && departments.includes(department)
@@ -47,9 +71,17 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
   const visibleDepartments = departments.filter(code =>
     normalizeDepartment(departmentLabel(code)).includes(normalizeDepartment(departmentText)))
 
-  useEffect(() => {
+  const select = useCallback((term, department) => {
     selection.current = { term, department }
-  }, [term, department])
+    setTerm(term)
+    setDepartment(department)
+  }, [])
+
+  const resetDepartmentInput = useCallback(() => {
+    setDepartmentText('')
+    setDepartmentOpen(false)
+    setActiveDepartment(-1)
+  }, [])
 
   useEffect(() => {
     if (departmentOpen && activeDepartment >= 0) {
@@ -75,32 +107,40 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
       const response = await sessionFetch('/api/courses/options', {
         credentials: 'same-origin', signal: controller.signal,
       })
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || optionsRequest.current !== controller) return
       if (!response.ok && await recoverApplicationAccess(response, refresh, controller.signal)) return
       if (!response.ok) throw new Error('Catalog unavailable')
       const data = await response.json()
-      if (controller.signal.aborted) return
+      if (controller.signal.aborted || optionsRequest.current !== controller) return
+      if (!Array.isArray(data?.terms) || !data.terms.every(entry =>
+        typeof entry?.code === 'string' && Array.isArray(entry.departments) &&
+        entry.departments.every(code => typeof code === 'string'))) throw new Error('Invalid catalog options')
       const current = selection.current
-      const nextTerm = data.terms.find(entry => entry.code === current.term) ?? data.terms[0]
-      if (nextTerm?.code !== current.term || !nextTerm?.departments.includes(current.department)) {
+      const preferred = (restoredPreferences.current ? null : readPreference(userId)) ?? current
+      restoredPreferences.current = true
+      const matchingTerm = data.terms.find(entry => entry.code === preferred.term)
+      const nextTerm = matchingTerm?.code ?? data.terms[0]?.code ?? ''
+      const nextDepartment = matchingTerm?.departments.includes(preferred.department) ? preferred.department : ''
+      if (nextTerm !== current.term || nextDepartment !== current.department) {
         clearSearch()
-        setDepartment('')
-        setDepartmentText('')
-        setDepartmentOpen(false)
+        select(nextTerm, nextDepartment)
+        resetDepartmentInput()
+      } else {
         setActiveDepartment(-1)
       }
       setOptionsError('')
       setOptions(data)
-      setTerm(nextTerm?.code ?? '')
     } catch {
-      if (!controller.signal.aborted) setOptionsError('Unable to load available terms and departments. Please retry.')
+      if (!controller.signal.aborted && optionsRequest.current === controller) {
+        setOptionsError('Unable to load available terms and departments. Check your connection and retry.')
+      }
     } finally {
       if (optionsRequest.current === controller) {
         optionsRequest.current = null
         setOptionsLoading(false)
       }
     }
-  }, [clearSearch, refresh])
+  }, [clearSearch, refresh, resetDepartmentInput, select, userId])
 
   useEffect(() => {
     // eslint-disable-next-line react/set-state-in-effect -- Catalog state settles after the request.
@@ -157,10 +197,21 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
 
   function chooseDepartment(code) {
     if (code !== department) clearSearch()
-    setDepartment(code)
-    setDepartmentText('')
-    setDepartmentOpen(false)
-    setActiveDepartment(-1)
+    select(term, code)
+    resetDepartmentInput()
+    if (code) savePreference(userId, term, code)
+  }
+
+  function clearFilters() {
+    if (!selectedTerm) return
+    clearSearch()
+    select(term, '')
+    resetDepartmentInput()
+    setCourseNumber('')
+    setStatus('')
+    setSort('course')
+    setOrder('asc')
+    savePreference(userId, term, '')
   }
 
   function handleSearch(event) {
@@ -196,12 +247,11 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
                 setOptionsLoading(false)
                 setOptionsError('')
                 clearSearch()
-                setTerm(code)
-                const available = options?.terms.find(entry => entry.code === code)?.departments ?? []
-                if (!available.includes(department)) setDepartment('')
-                setDepartmentText('')
-                setDepartmentOpen(false)
-                setActiveDepartment(-1)
+                const nextTerm = options?.terms.find(entry => entry.code === code)
+                const nextDepartment = nextTerm?.departments.includes(department) ? department : ''
+                select(code, nextDepartment)
+                resetDepartmentInput()
+                if (nextTerm) savePreference(userId, code, nextDepartment)
               }}
               className={`${filterControlClass} appearance-none pr-12`}
             >
@@ -240,7 +290,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
               onClick={() => setDepartmentOpen(true)}
               onChange={(event) => {
                 clearSearch()
-                setDepartment('')
+                select(term, '')
                 setDepartmentText(event.target.value)
                 setDepartmentOpen(true)
                 setActiveDepartment(-1)
@@ -354,22 +404,31 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
           </div>
         </div>
 
-        <button
-          type="submit"
-          disabled={loading || !canSearch}
-          className="flex cursor-pointer items-center justify-center gap-2 rounded-md bg-[#D60000] px-6 py-3 font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60 md:col-span-3"
-        >
-          <Search size={20} />
-          {loading ? 'Searching…' : 'Search Courses'}
-        </button>
+        <div className="flex flex-col gap-3 sm:flex-row md:col-span-3">
+          <button
+            type="submit"
+            disabled={loading || !canSearch}
+            className="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-md bg-[#D60000] px-6 py-3 font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <Search size={20} aria-hidden="true" />
+            {loading ? 'Searching…' : 'Search Courses'}
+          </button>
+          <button type="button" disabled={!selectedTerm} onClick={clearFilters}
+            className="cursor-pointer rounded-md border border-slate-300 px-6 py-3 font-semibold hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
+          >Clear filters</button>
+        </div>
       </form>
 
       {optionsLoading && <p role="status" className="mt-6 text-slate-500">{options
         ? 'Refreshing catalog…' : 'Loading available terms and departments…'}</p>}
       {optionsError && <p role="alert" className="mt-6 text-red-600">{optionsError}</p>}
-      {!optionsLoading && !optionsError && options?.terms.length === 0 && <p role="status" className="mt-6 text-slate-500">No searchable local catalog data is available. No active sections are currently stored.</p>}
-      {!optionsLoading && !optionsError && selectedTerm && !departments.length && <p role="status" className="mt-6 text-slate-500">No searchable departments are available for {termLabel(term)} yet. Course data must be synchronized before searching this term.</p>}
-      {(optionsError || (options && !departments.length)) && (
+      {!optionsLoading && !optionsError && options?.terms.length === 0 && (
+        <p role="status" className="mt-6 text-slate-500">No searchable local catalog data is available. Refresh the catalog to check for updates.</p>
+      )}
+      {!optionsLoading && !optionsError && selectedTerm && !departments.length && (
+        <p role="status" className="mt-6 text-slate-500">No searchable departments are available for {termLabel(term)} yet. Refresh the catalog after course data is synchronized.</p>
+      )}
+      {(optionsError || (options && (optionsLoading || !departments.length))) && (
         <div className="mt-6">
           <button type="button" disabled={optionsLoading} onClick={refreshOptions}
             className="cursor-pointer rounded-md border border-slate-300 px-4 py-2 font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
@@ -378,11 +437,19 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
       )}
       {loading && <p role="status" className="mt-6 text-slate-500">Loading course sections…</p>}
       {error && <p role="alert" className="mt-6 text-red-600">{error}</p>}
-      {departments.length > 0 && results === null && !loading && !error && (
-        <p className="mt-6 text-slate-500">Choose your filters and search for course sections.</p>
+      {departments.length > 0 && results === null && !loading && !error && !optionsLoading && !optionsError && (
+        <p className="mt-6 text-slate-500">{canSearch
+          ? 'Search for course sections with the selected filters.'
+          : 'Select a department to search.'}</p>
       )}
 
-      {results !== null && (
+      {results?.length === 0 && (
+        <p role="status" className="mt-6 text-slate-500">{pagination.total === 0
+          ? 'No matching course sections found. Try changing the course number or status, or select another department.'
+          : 'No course sections are available on this page. Search again or return to an earlier page.'}</p>
+      )}
+
+      {results?.length > 0 && (
         <div className="mt-8">
           <div className="mb-4 flex items-center gap-1">
             <h2 className="text-xl font-bold">Search Results ({pagination.total})</h2>
@@ -451,38 +518,34 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
                 })}
               </tbody>
             </table>
-
-            {results.length === 0 && (
-              <p className="p-8 text-center text-slate-500">
-                No matching course sections found.
-              </p>
-            )}
           </div>
-
-          <nav aria-label="Search results pagination" className="mt-4 flex flex-wrap items-center justify-between gap-4">
-            <p role="status" className="text-slate-600">
-              Page {Math.floor(pagination.offset / pagination.limit) + 1} · {pagination.total} matching results
-            </p>
-            <div className="flex gap-3">
-              <button
-                type="button"
-                disabled={loading || pagination.offset === 0}
-                onClick={() => search(submittedFilters, Math.max(0, pagination.offset - pagination.limit))}
-                className="cursor-pointer rounded-md border border-slate-300 px-4 py-2 font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Previous
-              </button>
-              <button
-                type="button"
-                disabled={loading || pagination.offset + pagination.limit >= pagination.total}
-                onClick={() => search(submittedFilters, pagination.offset + pagination.limit)}
-                className="cursor-pointer rounded-md border border-slate-300 px-4 py-2 font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                Next
-              </button>
-            </div>
-          </nav>
         </div>
+      )}
+
+      {results !== null && pagination.total > 0 && (
+        <nav aria-label="Search results pagination" className="mt-4 flex flex-wrap items-center justify-between gap-4">
+          <p role="status" className="text-slate-600">
+            Page {Math.floor(pagination.offset / pagination.limit) + 1} · {pagination.total} matching results
+          </p>
+          <div className="flex gap-3">
+            <button
+              type="button"
+              disabled={loading || pagination.offset === 0}
+              onClick={() => search(submittedFilters, Math.max(0, pagination.offset - pagination.limit))}
+              className="cursor-pointer rounded-md border border-slate-300 px-4 py-2 font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Previous
+            </button>
+            <button
+              type="button"
+              disabled={loading || pagination.offset + pagination.limit >= pagination.total}
+              onClick={() => search(submittedFilters, pagination.offset + pagination.limit)}
+              className="cursor-pointer rounded-md border border-slate-300 px-4 py-2 font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              Next
+            </button>
+          </div>
+        </nav>
       )}
     </section>
   )
