@@ -128,14 +128,26 @@ test('production requires HTTPS for machine authentication', async () => {
   process.env.APP_ENV = 'production';
   const api = await serve({});
   try {
-    assert.equal((await api.post(snapshot())).status, 400);
-    assert.equal((await api.get()).status, 400);
+    for (const response of [await api.post(snapshot()), await api.get()]) {
+      assert.equal(response.status, 400);
+      assert.equal((await response.json()).code, 'CHECKER_HTTPS_REQUIRED');
+    }
   }
   finally {
     if (previous === undefined) delete process.env.APP_ENV;
     else process.env.APP_ENV = previous;
     await api.close();
   }
+});
+
+test('an unconfigured checker token is distinguishable from a transient backend failure', async () => {
+  const api = await serve({}, '');
+  try {
+    for (const response of [await api.post(snapshot()), await api.get()]) {
+      assert.equal(response.status, 503);
+      assert.equal((await response.json()).code, 'CHECKER_AUTH_UNCONFIGURED');
+    }
+  } finally { await api.close(); }
 });
 
 test('MariaDB upserts, watchlists, rollback, idempotency, Winter terms and locking',

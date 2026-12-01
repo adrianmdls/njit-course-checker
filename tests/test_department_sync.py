@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import requests
 
-from src.checker_api import get_monitoring_targets, submit_department_snapshot
+from src.checker_api import CheckerOperationalError, checker_api_configuration, get_monitoring_targets, submit_department_snapshot
 from src.njit_scraper import parse_all_sections
 
 
@@ -51,6 +51,29 @@ class CheckerAPITests(unittest.TestCase):
                     submit_department_snapshot("IT", "202795", self.sections)
         self.post.assert_not_called()
 
+    def test_malformed_configuration_is_rejected_without_request_or_leaked_values(self):
+        for name, values in {
+            "CHECKER_API_URL": ["  ", "backend:3000", "ftp://backend", "http://",
+                                "http://bad..host", "http://backend:", "http://backend:65536",
+                                "http://backend:0", "http://[::1]suffix", "http://backend/invalid%zz",
+                                "https://backend?param=test-secret-token", "https://backend/#",
+                                "https://user:test-secret-token@backend", "http://back\nend"],
+            "CHECKER_API_TOKEN": [" ", '"test-secret-token"', "test-secret-token\r\n", "test=secret-token", "tökén"],
+        }.items():
+            for value in values:
+                with self.subTest(name=name, value=value), patch.dict(os.environ, {name: value}):
+                    with self.assertRaisesRegex(CheckerOperationalError, name) as caught:
+                        get_monitoring_targets()
+                    self.assertNotIn("test-secret-token", str(caught.exception))
+        self.post.assert_not_called()
+
+    def test_supported_urls_and_backend_bearer_syntax(self):
+        for url in ("http://backend:3000", "https://example.invalid/proxy", "http://[::1]:3000"):
+            with self.subTest(url=url), patch.dict(os.environ, {
+                "CHECKER_API_URL": url + "/", "CHECKER_API_TOKEN": "a.b_~+/-==",
+            }):
+                self.assertEqual(checker_api_configuration(), (url, "a.b_~+/-=="))
+
     def test_invalid_credentials_and_backend_errors_do_not_expose_secrets(self):
         for status in (401, 403, 409, 500, 503):
             with self.subTest(status=status):
@@ -61,8 +84,24 @@ class CheckerAPITests(unittest.TestCase):
                     submit_department_snapshot("IT", "202795", self.sections)
                 self.assertIn(f"HTTP {status}", str(caught.exception))
                 if status in (401, 403):
-                    self.assertIn("authentication failed", str(caught.exception))
+                    self.assertIsInstance(caught.exception, CheckerOperationalError)
+                    self.assertIn("authentication or authorization failed", str(caught.exception))
+                else:
+                    self.assertNotIsInstance(caught.exception, CheckerOperationalError)
                 self.assertNotIn("test-secret-token", "".join(traceback.format_exception(caught.exception)))
+
+    def test_backend_configuration_errors_are_distinct_from_ordinary_400_and_503(self):
+        for status, code, setting in [
+            (503, "CHECKER_AUTH_UNCONFIGURED", "CHECKER_API_TOKEN"),
+            (400, "CHECKER_HTTPS_REQUIRED", "CHECKER_API_URL"),
+        ]:
+            with self.subTest(code=code):
+                self.response.status_code = status
+                self.response.raise_for_status.side_effect = requests.HTTPError(response=self.response)
+                self.response.json.return_value = {"code": code, "error": "test-secret-token"}
+                with self.assertRaisesRegex(CheckerOperationalError, setting) as caught:
+                    get_monitoring_targets()
+                self.assertNotIn("test-secret-token", str(caught.exception))
 
     def test_validation_diagnostics_are_structured_and_allowlisted(self):
         self.response.status_code = 400

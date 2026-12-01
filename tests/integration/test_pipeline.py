@@ -371,6 +371,20 @@ class PipelineTests(unittest.TestCase):
             self.assertIn("HTTP 401", result["error"])
         self.assertEqual(self.snapshot(), before)
 
+    def test_scheduler_preserves_rotation_when_checker_api_configuration_fails(self):
+        before = self.snapshot()
+        for overrides, diagnostic in [
+            ({"invalid_token": True}, "HTTP 401"),
+            ({"api_url": "http://backend:invalid"}, "CHECKER_API_URL"),
+        ]:
+            result = self.probe("scheduled", departments=["IT", "CS"], terms=["202710", "202795"], **overrides)
+            self.assertTrue(result["failed"], result)
+            self.assertEqual((result["next_subject"], result["last_slot"]), ("IT", -1))
+            self.assertEqual(result["banner_calls"], [])
+            self.assertEqual(result["submit_attempts"], [])
+            self.assertIn(diagnostic, result["errors"][0])
+        self.assertEqual(self.snapshot(), before)
+
     def test_ingestion_request_limits_through_actual_nginx(self):
         maximum = 5 * 1024 * 1024
         large = {"section_count": 1500, "comments_length": 800}

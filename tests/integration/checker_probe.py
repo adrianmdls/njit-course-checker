@@ -62,6 +62,8 @@ def run(options):
         return {"database_access": False}
     if options.get("invalid_token"):
         os.environ["CHECKER_API_TOKEN"] = "invalid-integration-token"
+    if options.get("api_url") is not None:
+        os.environ["CHECKER_API_URL"] = options["api_url"]
     try:
         if mode == "ingestion_http":
             # Synthetic JSON observations; only these two test-network hosts are
@@ -174,6 +176,7 @@ def run(options):
                     assert "integration-only-checker-token" not in messages
                     assert "invalid-integration-token" not in messages
                     return {"banner_calls": calls, "next_subject": cursor.next_subject,
+                            "last_slot": cursor.last_slot, "failed": scheduled.failed,
                             "submit_attempts": [list(call.args[:2]) for call in spy.call_args_list],
                             "submissions": submissions, "errors": messages.splitlines()}
             raise ValueError("Unknown probe mode")

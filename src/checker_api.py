@@ -2,8 +2,52 @@
 
 import os
 import json
+import re
+from urllib.parse import urlsplit
 
 import requests
+
+
+class CheckerOperationalError(Exception):
+    """Configuration or access failure requiring operator attention."""
+
+
+class CheckerConfigurationError(CheckerOperationalError, ValueError):
+    pass
+
+
+class CheckerAccessError(CheckerOperationalError, requests.HTTPError):
+    pass
+
+
+def checker_api_configuration():
+    url = os.getenv("CHECKER_API_URL", "")
+    token = os.getenv("CHECKER_API_TOKEN", "")
+    try:
+        # urlsplit can silently strip controls, so check the original value first.
+        if not url or not url.isascii() or any(ord(char) <= 32 or ord(char) == 127 for char in url):
+            raise ValueError
+        parts = urlsplit(url)
+        if (parts.scheme not in ("http", "https") or "?" in url or "#" in url or "\\" in url
+                or not re.fullmatch(r"(?:\[[0-9A-Fa-f:.]+\]|[A-Za-z0-9.-]+)(?::[0-9]+)?", parts.netloc)
+                or parts.port == 0 or not re.fullmatch(r"[/A-Za-z0-9._~!$&'()*+,;=:@%\-]*", parts.path)
+                or re.search(r"%(?![0-9A-Fa-f]{2})", parts.path)):
+            raise ValueError
+        host = parts.hostname.removesuffix(".")
+        if len(host) > 253 or (":" not in host and any(
+            not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?", label) for label in host.split(".")
+        )):
+            raise ValueError
+    except ValueError:
+        raise CheckerConfigurationError(
+            "Set CHECKER_API_URL to an HTTP(S) backend base URL with a valid host and port, "
+            "without credentials, a query, or a fragment."
+        ) from None
+    if not re.fullmatch(r"[A-Za-z0-9._~+/\-]+=*", token):
+        raise CheckerConfigurationError(
+            "Set CHECKER_API_TOKEN to the backend's bearer token, with no whitespace or quotes."
+        )
+    return url.rstrip("/"), token
 
 
 # Exact field/reason combinations emitted by Express. Untrusted response text is
@@ -36,10 +80,7 @@ def _validation_diagnostic(response):
 
 def _request(method, path, payload=None):
     """Call an internal endpoint without exposing credentials in errors."""
-    api_url = os.getenv("CHECKER_API_URL", "").rstrip("/")
-    token = os.getenv("CHECKER_API_TOKEN", "")
-    if not api_url or not token:
-        raise ValueError("Set CHECKER_API_URL and CHECKER_API_TOKEN for department synchronization.")
+    api_url, token = checker_api_configuration()
 
     try:
         response = requests.request(
@@ -52,9 +93,26 @@ def _request(method, path, payload=None):
         response.raise_for_status()
     except requests.HTTPError as error:
         status = error.response.status_code
-        message = "Department synchronization failed"
         if status in (401, 403):
-            message = "Department synchronization authentication failed; check CHECKER_API_TOKEN"
+            raise CheckerAccessError(
+                f"Department synchronization authentication or authorization failed (HTTP {status}). "
+                "Check CHECKER_API_TOKEN and backend access policy."
+            ) from None
+        if status in (400, 503):
+            try:
+                body = error.response.json()
+            except ValueError:
+                body = None
+            code = body.get("code") if isinstance(body, dict) else None
+            if status == 503 and code == "CHECKER_AUTH_UNCONFIGURED":
+                raise CheckerAccessError(
+                    "Backend checker authentication is not configured (HTTP 503). Set matching CHECKER_API_TOKEN values."
+                ) from None
+            if status == 400 and code == "CHECKER_HTTPS_REQUIRED":
+                raise CheckerAccessError(
+                    "Backend checker access requires HTTPS (HTTP 400). Check CHECKER_API_URL and proxy TLS settings."
+                ) from None
+        message = "Department synchronization failed"
         diagnostic = _validation_diagnostic(error.response) if status == 400 else None
         detail = " " + json.dumps(diagnostic) if diagnostic else ""
         safe_error = requests.HTTPError(f"{message} (HTTP {status}).{detail}")

@@ -66,18 +66,24 @@ can run past the next tick. Missed ticks are skipped.
 
 1. Check `docker compose ps` and `data/checker.log`. Look for the subject, term,
    and whether the failure came from Banner, validation, or the backend.
-2. For an API connection failure, check the base URL, DNS, and TLS configuration.
-   For HTTP `401`, check that the checker and backend have the same token.
-   A `503` can mean the token is unset on the backend or that MariaDB is
-   unavailable. Check the backend health response and service logs. See the
+2. At startup, the checker requires a valid HTTP(S) `CHECKER_API_URL` and a
+   nonblank `CHECKER_API_TOKEN` in bearer-token format. For a connection failure,
+   check the base URL, DNS, and TLS configuration. For HTTP `401` or `403`,
+   check that the checker and backend have matching tokens and that the endpoint
+   permits checker access. A backend log or response indicating unconfigured
+   checker authentication calls for setting the backend token too. For an
+   ordinary `503`, check the backend health response and service logs. See the
    [deployment checks](development/banner-smoke-test.md#deployment-network-and-tls).
 3. If a watched pair is missing from priority checks, confirm the watch was
    saved, the term is in `CHECKER_TERMS`, and the subject is in the department
    list. With no watched pairs, expect activity on the half-hour schedule only.
 
-A regular slot advances the cursor once it has handled its terms, even if a
-request fails or both terms were skipped. Use the log to confirm a successful
-sync. A submission timeout can leave the result uncertain if Express commits
+A regular slot advances the cursor once it has handled its terms, including
+Banner failures, transient API failures, and watched pairs skipped by the
+regular schedule. Invalid checker configuration or rejected API access stops
+both schedules with a nonzero exit and preserves the cursor. After correcting
+the settings, recreate the checker so it picks up the new environment.
+A submission timeout can leave the result uncertain if Express commits
 after the checker stops waiting. An accepted snapshot updates department
 completion, while a section's last-seen time changes only when it appears in
 the response. See [section activity](development/section-activity.md).

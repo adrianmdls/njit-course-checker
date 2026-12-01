@@ -138,8 +138,12 @@ module.exports = function createDepartmentSync(pool, token = process.env.CHECKER
   const expected = token ? digest(token) : null;
   router.use(['/department', '/targets'], (req, res, next) => {
     res.set('Cache-Control', 'no-store');
-    if (!expected) return res.status(503).json({ error: 'Department synchronization is not configured' });
-    if (process.env.APP_ENV === 'production' && !req.secure) return res.status(400).json({ error: 'HTTPS required' });
+    if (!expected) return res.status(503).json({
+      error: 'Department synchronization is not configured', code: 'CHECKER_AUTH_UNCONFIGURED',
+    });
+    if (process.env.APP_ENV === 'production' && !req.secure) {
+      return res.status(400).json({ error: 'HTTPS required', code: 'CHECKER_HTTPS_REQUIRED' });
+    }
     const match = /^Bearer ([A-Za-z0-9._~+\/-]+=*)$/i.exec(req.get('Authorization') || '');
     if (!timingSafeEqual(digest(match?.[1] || ''), expected) || !match) {
       return res.status(401).json({ error: 'Invalid checker credentials' });
