@@ -1,12 +1,38 @@
 
-import { useEffect, useRef, useState } from 'react'
-import { Bookmark, Search, Trash2, Bell } from 'lucide-react'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { Bookmark, Search, Trash2, BellOff, BellRing, LoaderCircle } from 'lucide-react'
 import { accountHeaders, recoverApplicationAccess, sessionFetch, useAuth } from '../auth'
 
 import SearchCourses from '../components/SearchCourses'
 import LastSeen from '../components/LastSeen'
 import CourseAvailabilityInfo from '../components/CourseAvailabilityInfo'
 import { termLabel } from '../utils/courseFormatting'
+import { positionFloating } from '../utils/positionFloating'
+
+const removalPopoverId = 'watchlist-removal'
+const availabilityOrder = ['Open', 'Closed', 'Cancelled', 'Unknown', 'Unavailable']
+const naturalOrder = new Intl.Collator('en', { numeric: true })
+
+function availabilityStatus(course) {
+  if (course.is_active === false) return 'Unavailable'
+  switch (course.status) {
+    case 'OPEN': return 'Open'
+    case 'CLOSED': return 'Closed'
+    case 'CANCELLED': return 'Cancelled'
+    default: return 'Unknown'
+  }
+}
+
+function compareWatchlistRows(left, right) {
+  const a = left.course
+  const b = right.course
+  return availabilityOrder.indexOf(left.status) - availabilityOrder.indexOf(right.status)
+    || naturalOrder.compare(b.term, a.term)
+    || naturalOrder.compare(a.course, b.course)
+    || Number(!a.section) - Number(!b.section)
+    || naturalOrder.compare(a.section ?? '', b.section ?? '')
+    || a.section_id - b.section_id
+}
 
 export default function Dashboard() {
   const { user, refresh } = useAuth()
@@ -18,8 +44,96 @@ export default function Dashboard() {
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const [pending, setPending] = useState(null)
+  const [confirmation, setConfirmation] = useState(null)
   const mutation = useRef(null)
   const revision = useRef(0)
+  const watchlistHeading = useRef(null)
+  const watchlistScroller = useRef(null)
+  const removalPopover = useRef(null)
+  const cancelRemovalButton = useRef(null)
+  const removalTrigger = useRef(null)
+  const removalFocus = useRef(null)
+
+  const ready = loaded && !loading && pending === null
+  const removalTarget = confirmation && confirmation.userId === userId
+    ? courses.find(course => course.section_id === confirmation.id) : undefined
+  const rows = activeTab === 'watchlist' ? courses.map(course => ({
+    course, status: availabilityStatus(course),
+  })).sort(compareWatchlistRows) : []
+  const openCount = rows.filter(row => row.status === 'Open').length
+  const closedCount = rows.filter(row => row.status === 'Closed').length
+  const otherCount = rows.length - openCount - closedCount
+
+  const focusAfterRemoval = useCallback(trigger => {
+    if (trigger?.isConnected && !trigger.disabled) trigger.focus()
+    else watchlistHeading.current?.focus()
+  }, [])
+
+  const dismissRemoval = useCallback((restoreFocus = true) => {
+    const panel = removalPopover.current
+    if (panel?.matches(':popover-open')) panel.hidePopover()
+    if (restoreFocus) focusAfterRemoval(removalTrigger.current)
+    removalTrigger.current = null
+    setConfirmation(null)
+  }, [focusAfterRemoval])
+
+  useEffect(() => {
+    const panel = removalPopover.current
+    const trigger = removalTrigger.current
+    if (!panel || !trigger || !removalTarget) {
+      if (panel?.matches(':popover-open')) {
+        panel.hidePopover()
+        focusAfterRemoval(trigger)
+        removalTrigger.current = null
+      }
+      return
+    }
+
+    function position() {
+      const anchor = trigger.getBoundingClientRect()
+      const scroller = watchlistScroller.current?.getBoundingClientRect()
+      if (anchor.bottom <= 0 || anchor.top >= window.innerHeight ||
+        anchor.right <= Math.max(0, scroller?.left ?? 0) ||
+        anchor.left >= Math.min(window.innerWidth, scroller?.right ?? window.innerWidth)) {
+        dismissRemoval(false)
+        return
+      }
+      const { above, arrowOffset } = positionFloating(trigger, panel, window, { align: 'end', gap: 9 })
+      panel.dataset.placement = above ? 'above' : 'below'
+      panel.style.setProperty('--removal-arrow-left', `${arrowOffset}px`)
+    }
+    function onPointerDown(event) {
+      if (!panel.contains(event.target) && !trigger.contains(event.target)) dismissRemoval(false)
+    }
+    function onKeyDown(event) {
+      if (event.key !== 'Escape' || event.defaultPrevented) return
+      event.preventDefault()
+      dismissRemoval()
+    }
+
+    const opening = !panel.matches(':popover-open')
+    if (opening) panel.showPopover()
+    position()
+    if (!panel.matches(':popover-open')) return
+    if (opening) cancelRemovalButton.current?.focus({ preventScroll: true })
+    window.addEventListener('scroll', position, true)
+    window.addEventListener('resize', position)
+    window.addEventListener('pointerdown', onPointerDown)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('scroll', position, true)
+      window.removeEventListener('resize', position)
+      window.removeEventListener('pointerdown', onPointerDown)
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [dismissRemoval, focusAfterRemoval, removalTarget])
+
+  useEffect(() => {
+    if (!ready || !removalFocus.current) return
+    const trigger = removalFocus.current
+    removalFocus.current = null
+    focusAfterRemoval(trigger)
+  }, [courses, error, focusAfterRemoval, ready])
 
   useEffect(() => {
     const controller = new AbortController()
@@ -38,10 +152,13 @@ export default function Dashboard() {
         if (!Array.isArray(data.sections)) throw new Error('Invalid watchlist response')
         if (controller.signal.aborted || version !== revision.current) return
         setCourses(data.sections)
+        setConfirmation(current => current && !data.sections.some(course => course.section_id === current.id)
+          ? null : current)
         setLoaded(true)
       } catch {
         if (!controller.signal.aborted && version === revision.current) {
           setLoaded(false)
+          setConfirmation(null)
           setError('Unable to load your watchlist. Check your connection and retry.')
         }
       } finally {
@@ -111,6 +228,13 @@ export default function Dashboard() {
     }
   }
 
+  function confirmRemoval() {
+    if (!removalTarget || !ready || mutation.current || !removalPopover.current?.matches(':popover-open')) return
+    removalFocus.current = removalTrigger.current
+    dismissRemoval(false)
+    return changeWatchlist(removalTarget, 'DELETE')
+  }
+
   return (
     <div className="mx-auto w-full max-w-[1700px] px-3 py-6 sm:px-6 md:px-12 md:py-10">
       <div className="rounded-xl bg-white px-3 py-5 shadow-sm sm:px-5 md:px-8 md:py-6">
@@ -132,7 +256,13 @@ export default function Dashboard() {
             >
             <button
                 type="button"
-                onClick={() => setActiveTab(id)}
+                onClick={() => {
+                  if (id !== 'watchlist') {
+                    dismissRemoval(false)
+                    removalFocus.current = null
+                  }
+                  setActiveTab(id)
+                }}
                 className={`flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-md px-3 py-3 text-sm font-semibold transition-colors sm:min-h-[54px] sm:min-w-[275px] sm:gap-3 sm:px-6 sm:text-lg ${
                 activeTab === id
                     ? 'bg-[#D60000] text-white'
@@ -156,16 +286,25 @@ export default function Dashboard() {
 
         {loading && <p role="status" className="mt-6 text-slate-500">Loading your watchlist…</p>}
         {error && <p role="alert" className="mt-6 text-red-600">{error}</p>}
+        <span role="status" className="sr-only">{pending?.method === 'PATCH' ? 'Saving notification preference…' : ''}</span>
         {!loading && !loaded && <button type="button" onClick={() => setAttempt(value => value + 1)} className="mt-3 rounded-md border border-slate-300 px-4 py-2 font-semibold">Retry watchlist</button>}
 
         {activeTab === 'watchlist' ? (
           <section className="mt-6" aria-labelledby="watchlist-heading">
             <div className="mb-4 flex items-center gap-1">
-              <h2 id="watchlist-heading" className="text-xl font-bold">Watchlist ({courses.length})</h2>
+              <h2 id="watchlist-heading" ref={watchlistHeading} tabIndex={-1} className="text-xl font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700">Watchlist</h2>
               <CourseAvailabilityInfo />
             </div>
+            {loaded && !loading && (
+              <dl id="watchlist-summary" aria-label="Watchlist summary" className="mb-4 flex flex-wrap gap-2 text-sm">
+                <div className="flex gap-2 rounded-md bg-slate-100 px-3 py-1.5"><dt>Watched</dt><dd className="font-semibold tabular-nums">{rows.length}</dd></div>
+                <div className="flex gap-2 rounded-md bg-green-100 px-3 py-1.5 text-green-800"><dt>Open</dt><dd className="font-semibold tabular-nums">{openCount}</dd></div>
+                <div className="flex gap-2 rounded-md bg-red-100 px-3 py-1.5 text-red-800"><dt>Closed</dt><dd className="font-semibold tabular-nums">{closedCount}</dd></div>
+                {otherCount > 0 && <div className="flex gap-2 rounded-md bg-slate-100 px-3 py-1.5"><dt>Other</dt><dd className="font-semibold tabular-nums">{otherCount}</dd></div>}
+              </dl>
+            )}
             <p id="notify-help" className="mb-3 text-sm text-slate-600">Notify saves your preference for section openings and closings. Receiving emails requires a verified email address.</p>
-            <div className="overflow-x-auto rounded-md border border-slate-200">
+            <div ref={watchlistScroller} className="overflow-x-auto rounded-md border border-slate-200">
               <table className="w-full min-w-[1280px] table-fixed border-collapse text-left text-[#0B1733]">
                 <colgroup>
                   <col style={{ width: '8%' }} />
@@ -193,12 +332,10 @@ export default function Dashboard() {
                 </thead>
 
                 <tbody>
-                  {courses.map((course) => {
-                    const unavailable = course.is_active === false
+                  {rows.map(({ course, status }) => {
+                    const unavailable = status === 'Unavailable'
                     const notify = course.notifications_enabled === true
                     const saving = pending?.method === 'PATCH' && pending.id === course.section_id
-                    const statusLabel = unavailable ? 'Unavailable'
-                      : { OPEN: 'Open', CLOSED: 'Closed', CANCELLED: 'Cancelled' }[course.status] ?? 'Unknown'
 
                     return (
                       <tr key={course.section_id} className="border-t border-slate-200 hover:bg-slate-50">
@@ -216,12 +353,12 @@ export default function Dashboard() {
                         <td className="px-3 py-3 text-center">
                           <span
                             className={`inline-block min-w-[88px] rounded-md px-3 py-1.5 text-center text-sm font-semibold ${
-                              unavailable ? 'bg-slate-100 text-slate-600' : course.status === 'OPEN'
+                              status === 'Open'
                                 ? 'bg-green-100 text-green-700'
-                                : course.status === 'CLOSED' ? 'bg-red-100 text-red-600' : 'bg-slate-100 text-slate-600'
+                                : status === 'Closed' ? 'bg-red-100 text-red-600' : 'bg-slate-100 text-slate-600'
                             }`}
                           >
-                            {statusLabel}
+                            {status}
                           </span>
                           {unavailable && <p className="mt-1 text-xs text-slate-500">Previously marked unavailable; awaiting a new Banner observation.</p>}
                         </td>
@@ -231,21 +368,40 @@ export default function Dashboard() {
                         </td>
 
                         <td className="px-3 py-3 text-center">
-                          <button type="button" onClick={() => changeWatchlist(course, 'PATCH')}
-                            disabled={loading || !loaded || pending !== null} aria-pressed={notify} aria-busy={saving}
+                          <button type="button" role="switch" onClick={() => changeWatchlist(course, 'PATCH')}
+                            disabled={!ready} aria-checked={notify} aria-busy={saving}
                             aria-label={`Email notifications for ${course.course} section ${course.section ?? 'unknown'} (${course.term})`}
-                            aria-describedby="notify-help" title={saving ? 'Saving notification preference…' : 'Email notifications for openings and closings'}
-                            className={`mx-auto flex size-10 cursor-pointer items-center justify-center rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-60 ${notify ? 'bg-red-50 text-red-700 hover:bg-red-100' : 'bg-slate-100 text-slate-600 hover:bg-slate-200'}`}>
-                            <Bell size={18} fill={notify ? 'currentColor' : 'none'} aria-hidden="true"
-                              className={saving ? 'animate-pulse motion-reduce:animate-none' : undefined} />
+                            aria-describedby="notify-help"
+                            title={saving ? 'Saving notification preference…' : notify ? 'Notifications enabled' : 'Notifications disabled'}
+                            className="mx-auto flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-md px-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-60">
+                            <span aria-hidden="true" className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-150 motion-reduce:transition-none ${notify ? 'bg-[#D60000]' : 'bg-slate-500'}`}>
+                              <span className={`absolute top-0.5 left-0.5 size-5 rounded-full bg-white transition-transform duration-150 motion-reduce:transition-none ${notify ? 'translate-x-5' : 'translate-x-0'}`} />
+                            </span>
+                            <span aria-hidden="true" className="flex size-[18px] shrink-0 items-center justify-center">
+                              {saving ? <LoaderCircle size={18} className="animate-spin text-slate-600 motion-reduce:animate-none" />
+                                : notify ? <BellRing size={18} className="text-[#D60000]" />
+                                  : <BellOff size={18} className="text-slate-600" />}
+                            </span>
                           </button>
                         </td>
 
                         <td className="px-2 py-3 text-center">
                           <button
                             type="button"
-                            onClick={() => changeWatchlist(course, 'DELETE')}
-                            disabled={loading || !loaded || pending !== null}
+                            onClick={event => {
+                              const trigger = event.currentTarget
+                              if (trigger === removalTrigger.current) {
+                                dismissRemoval()
+                                return
+                              }
+                              dismissRemoval(false)
+                              removalTrigger.current = trigger
+                              setConfirmation({ id: course.section_id, userId })
+                            }}
+                            disabled={!ready}
+                            aria-haspopup="dialog"
+                            aria-expanded={removalTarget?.section_id === course.section_id}
+                            aria-controls={removalPopoverId}
                             aria-label={`Remove ${course.course} section ${course.section ?? "unknown"} (${course.term}) from watchlist`}
                             title={`Remove ${course.course} section ${course.section ?? "unknown"} from watchlist`}
                             className="mx-auto flex min-h-10 cursor-pointer items-center justify-center rounded-md bg-red-50 px-3 py-2 text-red-700 hover:bg-red-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-60"
@@ -265,9 +421,29 @@ export default function Dashboard() {
                 </p>
               )}
             </div>
+            <div ref={removalPopover} id={removalPopoverId} popover="manual" role="dialog"
+              aria-labelledby="remove-watch-heading" aria-describedby="remove-watch-description"
+              className="group fixed right-auto bottom-auto m-0 w-72 max-w-[calc(100vw-24px)] overflow-visible rounded-lg border border-slate-200 bg-white text-[#0B1733] shadow-lg">
+              {removalTarget && <>
+                <span aria-hidden="true" className="pointer-events-none absolute left-[var(--removal-arrow-left)] size-2.5 -translate-x-1/2 rotate-45 border-slate-200 bg-white group-data-[placement=above]:-bottom-1.5 group-data-[placement=above]:border-r group-data-[placement=above]:border-b group-data-[placement=below]:-top-1.5 group-data-[placement=below]:border-t group-data-[placement=below]:border-l" />
+                <div className="max-h-[calc(100dvh-26px)] overflow-y-auto rounded-lg p-3">
+                  <h3 id="remove-watch-heading" className="break-words font-semibold">Remove {removalTarget.course} ({removalTarget.section || 'unknown section'})?</h3>
+                  <p id="remove-watch-description" className="mt-1 text-sm text-slate-600">
+                    This also stops availability notifications.
+                    <span className="sr-only"> {termLabel(removalTarget.term)}, CRN {removalTarget.crn}.</span>
+                  </p>
+                  <div className="mt-3 flex flex-wrap justify-end gap-2">
+                    <button ref={cancelRemovalButton} type="button" onClick={() => dismissRemoval()}
+                      className="min-h-9 cursor-pointer rounded-md border border-slate-300 px-3 py-1.5 text-sm font-semibold hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700">Cancel</button>
+                    <button type="button" disabled={!ready} onClick={confirmRemoval}
+                      className="min-h-9 cursor-pointer rounded-md bg-[#D60000] px-3 py-1.5 text-sm font-semibold text-white hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-60">Remove</button>
+                  </div>
+                </div>
+              </>}
+            </div>
           </section>
         ) : (
-            <SearchCourses courses={courses} onAdd={changeWatchlist} watchlistReady={loaded && !loading && pending === null}
+            <SearchCourses courses={courses} onAdd={changeWatchlist} watchlistReady={ready}
               pendingId={pending?.method === 'POST' ? pending.id : null} />
         )}
       </div>

@@ -38,10 +38,10 @@ try {
   const responses = []
   const watchlistRequests = []
   const errors = []
-  let restorationPaused
+  let responsePaused
   ws.onmessage = event => {
     const message = JSON.parse(event.data)
-    if (message.method === 'Fetch.requestPaused') restorationPaused?.resolve(message.params)
+    if (message.method === 'Fetch.requestPaused') responsePaused?.resolve(message.params)
     if (message.method === 'Network.requestWillBeSent' && message.params.request.url.includes('/api/courses?')) {
       requests.push(new URL(message.params.request.url))
     }
@@ -71,6 +71,17 @@ try {
     }
     const page = await evaluate('({url:location.href, text:document.body?.innerText.slice(0,1200)})')
     throw new Error(`Timed out: ${expression}; page=${JSON.stringify(page)}; runtime=${JSON.stringify(errors)}`)
+  }
+  const pressKey = async (key, windowsVirtualKeyCode) => {
+    const input = { key, code: key, windowsVirtualKeyCode }
+    await send('Input.dispatchKeyEvent', { type: 'keyDown', ...input, ...(key === 'Enter' ? { text: '\r' } : {}) })
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', ...input })
+  }
+  const waitForPausedResponse = description => {
+    let timer
+    return Promise.race([responsePaused.promise,
+      new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error(`${description} did not pause`)), 10000) })])
+      .finally(() => clearTimeout(timer))
   }
   await send('Runtime.enable')
   await send('Network.enable')
@@ -121,12 +132,9 @@ try {
   try {
     for (const order of ['login-first', 'restoration-first']) {
       const oldCookie = await sessionCookie()
-      restorationPaused = Promise.withResolvers()
+      responsePaused = Promise.withResolvers()
       await evaluate(`window.restorationResult=null; void fetch('/api/auth/me?race=1').then(r=>{window.restorationResult=r.status}); true`)
-      let timer
-      const paused = await Promise.race([restorationPaused.promise,
-        new Promise((resolve, reject) => { timer = setTimeout(() => reject(new Error('Restoration did not pause')), 10000) })])
-        .finally(() => clearTimeout(timer))
+      const paused = await waitForPausedResponse('Restoration')
       assert.equal(paused.responseStatusCode, 200)
       assert.ok(!paused.responseHeaders.some(header => header.name.toLowerCase() === 'set-cookie'), 'restoration must never replace a login cookie')
       if (order === 'restoration-first') {
@@ -378,28 +386,63 @@ try {
   const watchRow = await evaluate(`[...document.querySelector('tbody tr').children].map(cell=>cell.textContent.trim())`)
   assert.deepEqual(watchRow.slice(0,4), ['12000','CS 100','Spring 2027','000'])
   assert.equal(watchRow[6], 'Open')
-  const notify = `document.querySelector('button[aria-pressed][aria-describedby="notify-help"]')`
+  const summary = () => evaluate(`Object.fromEntries([...document.querySelectorAll('#watchlist-summary > div')].map(
+    node => [node.querySelector('dt').textContent, Number(node.querySelector('dd').textContent)]))`)
+  assert.deepEqual(await summary(), { Watched: 1, Open: 1, Closed: 0 })
+  const notify = `document.querySelector('button[role="switch"][aria-describedby="notify-help"]')`
+  const notifyLayout = () => evaluate(`(() => {
+    const control = ${notify}, track = control.firstElementChild;
+    const { width, height } = track.getBoundingClientRect();
+    const button = control.getBoundingClientRect();
+    return { width, height, buttonWidth: button.width, buttonHeight: button.height, rowHeight: control.closest('tr').getBoundingClientRect().height };
+  })()`)
+  const thumbOffset = `${notify}.firstElementChild.firstElementChild.getBoundingClientRect().left - ${notify}.firstElementChild.getBoundingClientRect().left`
   const preferencePath = `/api/watchlist/${unfiltered.sections[0].id}`
-  assert.ok(await evaluate(`!${notify}.disabled && ${notify}.getAttribute('aria-pressed')==='false'`))
+  assert.ok(await evaluate(`!${notify}.disabled && ${notify}.getAttribute('aria-checked')==='false' && ${notify}.title==='Notifications disabled'
+    && ${notify}.querySelector('.lucide-bell-off') && ${notify}.textContent.trim()===''
+    && ${notify}.getAttribute('aria-label')==='Email notifications for CS 100 section 000 (202710)' && (${thumbOffset}) < 4`))
   assert.ok(await evaluate(`document.getElementById('notify-help').textContent.includes('verified email address')`))
+  const initialNotifyLayout = await notifyLayout()
+  assert.equal(initialNotifyLayout.width, 44)
+  assert.equal(initialNotifyLayout.height, 24)
   await send('Network.setBlockedURLs', { urls: [`${origin}${preferencePath}`] })
   await evaluate(`${notify}.click()`)
   await waitFor(`document.body.textContent.includes('Unable to save your notification preference')`)
-  assert.ok(await evaluate(`!${notify}.disabled && ${notify}.getAttribute('aria-pressed')==='false'`))
+  assert.ok(await evaluate(`!${notify}.disabled && ${notify}.getAttribute('aria-checked')==='false' && Boolean(${notify}.querySelector('.lucide-bell-off'))`))
   await send('Network.setBlockedURLs', { urls: [] })
-  await evaluate(`${notify}.click()`)
-  await waitFor(`${notify}?.getAttribute('aria-pressed')==='true'`)
+  const patchCount = () => watchlistRequests.filter(request => request.method === 'PATCH').length
+  const beforeEnable = patchCount()
+  responsePaused = Promise.withResolvers()
+  await send('Fetch.enable', { patterns: [{ urlPattern: `${origin}${preferencePath}`, requestStage: 'Response' }] })
+  try {
+    await evaluate(`${notify}.focus()`)
+    await pressKey('Enter', 13)
+    const paused = await waitForPausedResponse('Notification preference response')
+    assert.equal(paused.request.method, 'PATCH')
+    assert.equal(paused.responseStatusCode, 200)
+    await waitFor(`${notify}.disabled && ${notify}.getAttribute('aria-busy')==='true' && Boolean(${notify}.querySelector('.lucide-loader-circle'))`)
+    assert.ok(await evaluate(`${notify}.getAttribute('aria-checked')==='false' && (${thumbOffset}) < 4`))
+    assert.deepEqual(await notifyLayout(), initialNotifyLayout)
+    await evaluate(`${notify}.click()`)
+    assert.equal(patchCount(), beforeEnable + 1)
+    await send('Fetch.continueResponse', { requestId: paused.requestId })
+  } finally {
+    await send('Fetch.disable')
+  }
+  await waitFor(`${notify}?.getAttribute('aria-checked')==='true' && ${notify}.getAttribute('aria-busy')==='false'
+    && ${notify}.title==='Notifications enabled' && ${notify}.querySelector('.lucide-bell-ring')
+    && getComputedStyle(${notify}.firstElementChild).backgroundColor==='rgb(214, 0, 0)' && (${thumbOffset}) > 20`)
   assert.equal(watchlistRequests.at(-1).method, 'PATCH')
   assert.equal(new URL(watchlistRequests.at(-1).url).pathname, preferencePath)
   await send('Page.reload')
-  await waitFor(`${notify}?.getAttribute('aria-pressed')==='true' && !${notify}.disabled`)
-  await evaluate(`${notify}.click()`)
-  await waitFor(`${notify}?.getAttribute('aria-pressed')==='false'`)
-  console.log('PASS Watchlist Notify persists across reload and preserves state after a failed request')
+  await waitFor(`${notify}?.getAttribute('aria-checked')==='true' && !${notify}.disabled`)
+  await evaluate(`${notify}.lastElementChild.click()`)
+  await waitFor(`${notify}?.getAttribute('aria-checked')==='false' && ${notify}.querySelector('.lucide-bell-off') && (${thumbOffset}) < 4`)
+  console.log('PASS Watchlist notification switch keyboard activation, fixed-size saving state, failure recovery, and persistence')
 
   assert.deepEqual(await evaluate(`[...document.querySelectorAll('thead th')].map(node=>node.textContent.trim())`),
     ['CRN','Course','Term','Section','Capacity','Enrolled','Status','Last Checked','Notify','Remove'])
-  assert.ok(await evaluate(`document.getElementById('watchlist-heading').textContent==='Watchlist (1)' && document.body.textContent.includes('About Course Availability')`))
+  assert.ok(await evaluate(`document.getElementById('watchlist-heading').textContent==='Watchlist' && document.body.textContent.includes('About Course Availability')`))
   for (const width of [1440,768,390]) {
     await send('Emulation.setDeviceMetricsOverride', {width,height:900,deviceScaleFactor:1,mobile:width<768})
     await evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`)
@@ -410,7 +453,7 @@ try {
         alignment:cells.map(node=>getComputedStyle(node).textAlign),
         centers:[6,7,8,9].map(i=>{const content=i===6?cells[i].querySelector('span'):i===7?cells[i].querySelector('time'):cells[i].querySelector('button');const a=headers[i].getBoundingClientRect(),b=content.getBoundingClientRect();return Math.abs(a.left+a.width/2-b.left-b.width/2)})}
     })()`)
-    assert.equal(layout.overflow,false)
+    assert.equal(layout.overflow,false,`Watchlist page overflows at ${width}px`)
     assert.deepEqual(layout.alignment,['left','left','left','left','right','right','center','center','center','center'])
     assert.ok(layout.centers.every(delta=>delta<1),JSON.stringify(layout))
     const proportions=[8,13,13,9,9,9,10,14,9,6]
@@ -427,6 +470,7 @@ try {
     setActivity(false)
     await send('Page.reload')
     await waitFor(`document.querySelectorAll('tbody tr').length===1 && document.body.textContent.includes('Unavailable')`)
+    assert.deepEqual(await summary(), { Watched: 1, Open: 0, Closed: 0, Other: 1 })
     assert.ok(await evaluate(`document.body.textContent.includes('Last Checked')`))
     assert.ok(await evaluate(`!document.querySelector('button[aria-label^="Remove CS 100"]').disabled`))
     await evaluate(`button('Search Courses').click()`)
@@ -441,6 +485,7 @@ try {
   }
   await evaluate(`button('Watchlist').click()`)
   await waitFor(`document.querySelectorAll('tbody tr').length===1 && document.querySelector('tbody tr').children[6].textContent.trim()==='Open'`)
+  assert.deepEqual(await summary(), { Watched: 1, Open: 1, Closed: 0 })
   await send('Page.reload')
   await waitFor(`location.pathname==='/dashboard' && document.querySelectorAll('tbody tr').length===1 && !document.body.textContent.includes('Loading your watchlist')`)
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false })
@@ -471,32 +516,83 @@ try {
   await send('Page.reload')
   await waitFor(`Boolean(button('Retry watchlist'))`)
   assert.ok(await evaluate(`document.body.textContent.includes('Unable to load your watchlist')`))
+  assert.deepEqual(await summary(), {})
   await send('Network.setBlockedURLs', { urls: [] })
   await evaluate(`button('Retry watchlist').click()`)
   await waitFor(`document.querySelectorAll('tbody tr').length===1 && !document.body.textContent.includes('Loading your watchlist')`)
   const removeButton = `document.querySelector('button[aria-label^="Remove CS 100"]')`
-  await send('Network.setBlockedURLs', { urls: [`${origin}/api/watchlist/${sectionId}`] })
-  await evaluate(`${removeButton}.click()`)
-  await waitFor(`document.body.textContent.includes('Unable to update your watchlist')`)
-  assert.equal(await evaluate(`document.querySelectorAll('tbody tr').length`), 1)
-  await send('Network.setBlockedURLs', { urls: [] })
+  const popover = `document.querySelector('#watchlist-removal:popover-open')`
+  const deleteCount = () => watchlistRequests.filter(request => request.method === 'DELETE').length
+  const beforeRemoval = deleteCount()
   await evaluate(`${removeButton}.focus()`)
   assert.ok(await evaluate(`${removeButton}===document.activeElement && Boolean(${removeButton}.title)`))
-  await send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' })
-  await send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 })
-  await waitFor(`document.body.textContent.includes('Your watchlist is empty.')`)
-  await send('Page.reload')
-  await waitFor(`location.pathname==='/dashboard' && document.body.textContent.includes('Your watchlist is empty.')`)
-  // Signing in through another tab replaces the shared session while search is open.
+  await pressKey('Enter', 13)
+  await waitFor(`${popover} && document.activeElement===button('Cancel')`)
+  assert.equal(await evaluate(`document.getElementById(${popover}.getAttribute('aria-labelledby')).textContent`), 'Remove CS 100 (000)?')
+  const removalCopy = await evaluate(`document.getElementById(${popover}.getAttribute('aria-describedby')).textContent.trim()`)
+  assert.equal(removalCopy, 'This also stops availability notifications. Spring 2027, CRN 12000.')
+  assert.ok(await evaluate(`${popover}.getAttribute('aria-modal') !== 'true' && ${removeButton}.getAttribute('aria-expanded') === 'true'`))
+  assert.equal(deleteCount(), beforeRemoval)
+  await evaluate(`button('Cancel').click()`)
+  await waitFor(`!${popover} && document.activeElement===${removeButton}`)
+  await pressKey('Enter', 13)
+  await waitFor(`${popover} && document.activeElement===button('Cancel')`)
+  await pressKey('Escape', 27)
+  await waitFor(`!${popover} && document.activeElement===${removeButton}`)
+  assert.equal(deleteCount(), beforeRemoval)
+
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 850, deviceScaleFactor: 1, mobile: true })
+  await evaluate(`${removeButton}.scrollIntoView({ block: 'center', inline: 'end' })`)
+  await waitFor(`${removeButton}.closest('table').parentElement.scrollLeft > 0`)
+  await evaluate(`${removeButton}.click()`)
+  await waitFor(`${popover}?.dataset.placement==='below'`)
+  const popoverGeometry = () => evaluate(`(() => {
+    const panel = ${popover}, box = panel.getBoundingClientRect(), anchor = ${removeButton}.getBoundingClientRect();
+    const arrow = panel.querySelector('[aria-hidden]').getBoundingClientRect();
+    return { left: box.left, right: box.right, top: box.top, bottom: box.bottom, width: box.width,
+      anchorTop: anchor.top, anchorBottom: anchor.bottom, anchorRight: anchor.right,
+      arrowCenter: (arrow.left + arrow.right) / 2, anchorCenter: (anchor.left + anchor.right) / 2,
+      visible: panel.contains(document.elementFromPoint(box.left + 8, box.top + 8)),
+      viewportWidth: innerWidth, viewportHeight: innerHeight };
+  })()`)
+  const below = await popoverGeometry()
+  assert.ok(below.visible && below.width >= 280 && below.width <= 300, JSON.stringify(below))
+  assert.ok(Math.abs(below.right - below.anchorRight) <= 1 && below.top > below.anchorBottom, JSON.stringify(below))
+  assert.ok(Math.abs(below.arrowCenter - below.anchorCenter) <= 2, JSON.stringify(below))
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: Math.ceil(below.anchorBottom + 55), deviceScaleFactor: 1, mobile: true })
+  await waitFor(`${popover}?.dataset.placement==='above'`)
+  const above = await popoverGeometry()
+  assert.ok(above.visible && above.bottom < above.anchorTop && above.top >= 0 && above.bottom <= above.viewportHeight, JSON.stringify(above))
+  assert.ok(above.left >= 0 && above.right <= above.viewportWidth, JSON.stringify(above))
+  const outside = { x: 5, y: 5, button: 'left', clickCount: 1 }
+  await send('Input.dispatchMouseEvent', { type: 'mousePressed', ...outside })
+  await send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...outside })
+  await waitFor(`!${popover} && ${removeButton}.getAttribute('aria-expanded')==='false'`)
+  assert.equal(deleteCount(), beforeRemoval)
+  await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false })
+
+  await send('Network.setBlockedURLs', { urls: [`${origin}/api/watchlist/${sectionId}`] })
+  await evaluate(`${removeButton}.click()`)
+  await waitFor(`Boolean(${popover})`)
+  await evaluate(`button('Remove').click()`)
+  await waitFor(`document.body.textContent.includes('Unable to update your watchlist')`)
+  assert.equal(await evaluate(`document.querySelectorAll('tbody tr').length`), 1)
+  assert.deepEqual(await summary(), { Watched: 1, Open: 1, Closed: 0 })
+  await waitFor(`!${popover} && document.activeElement===${removeButton}`)
+  assert.equal(deleteCount(), beforeRemoval + 1)
+  await send('Network.setBlockedURLs', { urls: [] })
+
+  // Signing in through another tab replaces the shared session during confirmation.
   const searchesBeforeSwitch = requests.length
-  await evaluate(`button('Search Courses').click()`)
-  await waitFor(`document.getElementById('search-department')?.value==='CS — Computer Science'`)
+  await evaluate(`${removeButton}.click()`)
+  await waitFor(`Boolean(${popover})`)
   assert.ok(await evaluate(`Boolean(window.accountTab=window.open('/login','_blank'))`, true))
   await waitFor(`Boolean(accountTab.document.getElementById('password'))`)
   await evaluate(`setField('username',${JSON.stringify(username)},accountTab);
     setField('password','browser-only-test-password',accountTab);
     accountTab.document.querySelector('button[type=submit]').click()`)
-  await waitFor(`accountTab.location.pathname==='/dashboard' && !document.getElementById('search-department') && Boolean(button('Search Courses'))`)
+  await waitFor(`accountTab.location.pathname==='/dashboard' && !${popover} && document.body.textContent.includes('Your watchlist is empty.')`)
+  assert.equal(deleteCount(), beforeRemoval + 1)
   await evaluate(`accountTab.close(); button('Search Courses').click()`)
   await waitFor(`document.getElementById('search-term')?.value==='202795'`)
   assert.equal(await evaluate(`document.getElementById('search-department').value`), '')
@@ -511,6 +607,19 @@ try {
     && document.getElementById('search-department').value==='CS — Computer Science'`)
   assert.equal(requests.length, searchesBeforeSwitch, 'switching accounts and restoring preferences never submit a search')
   await evaluate(`button('Watchlist').click()`)
+  await waitFor(`${removeButton} && !${removeButton}.disabled`)
+  await evaluate(`${removeButton}.focus()`)
+  await pressKey('Enter', 13)
+  await waitFor(`${popover} && document.activeElement===button('Cancel')`)
+  await pressKey('Tab', 9)
+  await waitFor(`document.activeElement===button('Remove')`)
+  await pressKey('Enter', 13)
+  await waitFor(`document.body.textContent.includes('Your watchlist is empty.') && document.activeElement?.id==='watchlist-heading'`)
+  assert.deepEqual(await summary(), { Watched: 0, Open: 0, Closed: 0 })
+  assert.equal(deleteCount(), beforeRemoval + 2)
+  await send('Page.reload')
+  await waitFor(`location.pathname==='/dashboard' && document.body.textContent.includes('Your watchlist is empty.')`)
+  console.log('PASS Watchlist summary, responsive anchored confirmation, keyboard and outside dismissal, failure recovery, and account-switch isolation')
   // Expire the actual database session; leave its signed browser cookie intact.
   execFileSync('docker', ['exec', backendContainer, 'node', '-e',
     "const pool=require('./src/db'); pool.query('UPDATE sessions SET expires=1').finally(()=>pool.end())"], { timeout: 15000 })
