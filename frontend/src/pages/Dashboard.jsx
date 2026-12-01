@@ -1,7 +1,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Bookmark, Search, Trash2, Bell } from 'lucide-react'
-import { recoverApplicationAccess, useAuth } from '../auth'
+import { accountHeaders, recoverApplicationAccess, sessionFetch, useAuth } from '../auth'
 
 import SearchCourses from '../components/SearchCourses'
 import LastSeen from '../components/LastSeen'
@@ -9,7 +9,8 @@ import CourseAvailabilityInfo from '../components/CourseAvailabilityInfo'
 import { termLabel } from '../utils/courseFormatting'
 
 export default function Dashboard() {
-  const { refresh } = useAuth()
+  const { user, refresh } = useAuth()
+  const userId = user.id
   const [activeTab, setActiveTab] = useState('watchlist')
   const [courses, setCourses] = useState([])
   const [loading, setLoading] = useState(true)
@@ -17,7 +18,7 @@ export default function Dashboard() {
   const [error, setError] = useState('')
   const [attempt, setAttempt] = useState(0)
   const [pending, setPending] = useState(null)
-  const mutation = useRef(false)
+  const mutation = useRef(null)
   const revision = useRef(0)
 
   useEffect(() => {
@@ -27,7 +28,9 @@ export default function Dashboard() {
       setLoading(true)
       setError('')
       try {
-        const response = await fetch('/api/watchlist', { credentials: 'same-origin', signal: controller.signal })
+        const response = await sessionFetch('/api/watchlist', {
+          credentials: 'same-origin', headers: accountHeaders(userId), signal: controller.signal,
+        })
         if (controller.signal.aborted) return
         if (!response.ok && await recoverApplicationAccess(response, refresh, controller.signal)) return
         if (!response.ok) throw new Error('Watchlist unavailable')
@@ -47,7 +50,9 @@ export default function Dashboard() {
     }
     load()
     return () => controller.abort()
-  }, [refresh, attempt, activeTab])
+  }, [refresh, attempt, activeTab, userId])
+
+  useEffect(() => () => mutation.current?.abort(), [])
 
   async function changeWatchlist(section, method = 'POST') {
     const add = method === 'POST'
@@ -56,18 +61,23 @@ export default function Dashboard() {
     const id = add ? section.id : section.section_id
     if (mutation.current || loading || !loaded) return
     if (add && courses.some(course => course.section_id === id)) return
-    mutation.current = true
+    const controller = new AbortController()
+    mutation.current = controller
     revision.current += 1
     setPending({ id, method })
     setError('')
     try {
       const body = add ? { section_id: id } : remove ? {} : { notifications_enabled: section.notifications_enabled !== true }
-      const response = await fetch(add ? '/api/watchlist' : `/api/watchlist/${id}`, {
+      const response = await sessionFetch(add ? '/api/watchlist' : `/api/watchlist/${id}`, {
         method, credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'NJIT-Course-Checker' },
+        headers: {
+          'Content-Type': 'application/json', 'X-Requested-With': 'NJIT-Course-Checker', ...accountHeaders(userId),
+        },
         body: JSON.stringify(body),
+        signal: controller.signal,
       })
-      if (!response.ok && await recoverApplicationAccess(response, refresh)) return
+      if (controller.signal.aborted) return
+      if (!response.ok && await recoverApplicationAccess(response, refresh, controller.signal)) return
       let savedPreference
       if (preference) {
         if (!response.ok) throw new Error('Notification preference update failed')
@@ -82,6 +92,7 @@ export default function Dashboard() {
           ? 'This section is no longer available. Search again.'
           : `Unable to ${remove ? 'remove' : 'add'} this section. Please retry.`)
       }
+      if (controller.signal.aborted) return
       revision.current += 1
       if (remove) setCourses(current => current.filter(course => course.section_id !== id))
       else if (preference) setCourses(current => current.map(course => course.section_id !== id
@@ -90,12 +101,13 @@ export default function Dashboard() {
         ? current : [...current, { ...section, section_id: id, notifications_enabled: false }])
       if (add && response.status === 409) setAttempt(value => value + 1)
     } catch (failure) {
+      if (controller.signal.aborted) return
       setError(preference ? 'Unable to save your notification preference. Please retry.'
         : failure instanceof TypeError ? 'Unable to update your watchlist. Check your connection and retry.'
         : failure.message || 'Unable to update your watchlist. Please retry.')
     } finally {
-      mutation.current = false
-      setPending(null)
+      mutation.current = null
+      if (!controller.signal.aborted) setPending(null)
     }
   }
 

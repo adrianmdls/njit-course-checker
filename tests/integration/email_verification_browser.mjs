@@ -27,7 +27,7 @@ const other = 'verification_other@example.invalid'
 const password = 'verification-browser-fixture-password'
 const requiredPath = '/verification-required'
 
-function sql(statement, params) {
+function sql(statement, params = []) {
   const code = `const pool = require('./src/db');
     pool.execute(process.argv[1], JSON.parse(process.argv[2]))
       .then(([rows]) => process.stdout.write(JSON.stringify(rows)))
@@ -60,8 +60,8 @@ async function message(subject, count = 1, recipient = email) {
   return mailpit(`message/${encodeURIComponent(messages[0].ID)}`)
 }
 
-async function verificationLink(count) {
-  const mail = await message('Verify your NJIT Course Checker email', count)
+async function verificationLink(count, recipient = email) {
+  const mail = await message('Verify your NJIT Course Checker email', count, recipient)
   const path = /\/verify-email#token=[A-Za-z0-9_-]{43}/.exec(mail.Text)?.[0]
   assert.ok(path && mail.Text.includes(origin + path) && mail.HTML.includes(origin + path),
     'Both mail bodies include a verification URL for the disposable frontend')
@@ -98,7 +98,7 @@ try {
   await send('Page.enable')
   await send('Runtime.enable')
   await send('Network.enable')
-  await send('Page.addScriptToEvaluateOnNewDocument', { source: `
+  const browserFixture = `
     window.fill = (id, value) => {
       const field = document.getElementById(id)
       const select = field instanceof HTMLSelectElement
@@ -122,6 +122,16 @@ try {
         }
       }
       const response = await realFetch(path, options)
+      if (response.ok && path === '/api/watchlist' && !options?.method && window.holdWatchlist) {
+        window.holdWatchlist = false
+        const data = await response.clone().json()
+        response.json = () => new Promise(resolve => {
+          window.releaseWatchlist = () => {
+            resolve(data)
+            return options.signal.aborted
+          }
+        })
+      }
       if (response.ok && ((path === '/api/auth/login' && window.omitLoginPolicy) ||
           (path === '/api/auth/me' && (window.invalidSessionPolicy || sessionStorage.getItem('fixture-stale-policy'))))) {
         const data = await response.json()
@@ -135,19 +145,24 @@ try {
       }
       return response
     }
-  ` })
-  const evaluate = async expression => {
-    const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
-    if (result.exceptionDetails) throw new Error(`Browser evaluation failed: ${result.exceptionDetails.text}`)
+  `
+  await send('Page.addScriptToEvaluateOnNewDocument', { source: browserFixture })
+  const evaluateIn = async (session, expression) => {
+    const result = await cdp('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }, session)
+    if (result.exceptionDetails) {
+      throw new Error(`Browser evaluation failed: ${result.exceptionDetails.exception?.description || result.exceptionDetails.text}`)
+    }
     return result.result.value
   }
-  const waitPage = (expression, description) => waitFor(async () => {
-    try { return await evaluate(expression) }
+  const evaluate = expression => evaluateIn(sessionId, expression)
+  const waitIn = (session, expression, description) => waitFor(async () => {
+    try { return await evaluateIn(session, expression) }
     catch (error) {
       if (/execution context|context with specified id/i.test(error.message)) return false
       throw error
     }
   }, description)
+  const waitPage = (expression, description) => waitIn(sessionId, expression, description)
   const navigate = url => send('Page.navigate', { url: url.startsWith('/') ? origin + url : url })
   const click = text => evaluate(`button(${JSON.stringify(text)}).click()`)
   const text = (selector, expected) => `document.querySelector(${JSON.stringify(selector)})?.textContent.includes(${JSON.stringify(expected)})`
@@ -156,11 +171,30 @@ try {
   const verificationRequired = () => waitPage(
     `location.pathname === '${requiredPath}' && ${text('main h1', 'Verify your email to continue')}`, 'the verification-required page')
   const followLink = path => evaluate(`document.querySelector('main a[href="${path}"]').click()`)
-  const login = async (account, next) => {
-    await waitPage("location.pathname === '/login' && Boolean(document.getElementById('username'))", 'login')
-    await evaluate(`fill('username', ${JSON.stringify(account)}); fill('password', ${JSON.stringify(password)});
+  const loginForm = "location.pathname === '/login' && Boolean(document.getElementById('username'))"
+  const confirmForm = "location.pathname === '/verify-email' && Boolean(window.button?.('Verify email'))"
+  const requiredForm = `location.pathname === '${requiredPath}' && Boolean(window.button?.('Check verification status'))`
+  const watched = "document.querySelector('#watchlist-heading')?.textContent === 'Watchlist (1)' && document.querySelector('tbody')?.textContent.includes('12345')"
+  const empty = "document.body.textContent.includes('Your watchlist is empty.')"
+  const login = async (account, next, session = sessionId) => {
+    await waitIn(session, loginForm, 'login')
+    await evaluateIn(session, `fill('username', ${JSON.stringify(account)}); fill('password', ${JSON.stringify(password)});
       document.querySelector('button[type=submit]').click()`)
     await next()
+  }
+  async function openTab(path, browserContextId) {
+    const { targetId } = await cdp('Target.createTarget', { url: 'about:blank', browserContextId })
+    const { sessionId: session } = await cdp('Target.attachToTarget', { targetId, flatten: true })
+    await cdp('Page.enable', {}, session)
+    await cdp('Runtime.enable', {}, session)
+    await cdp('Page.addScriptToEvaluateOnNewDocument', { source: browserFixture }, session)
+    await cdp('Page.navigate', { url: new URL(path, origin).href }, session)
+    return {
+      session,
+      wait: (expression, description) => waitIn(session, expression, description),
+      evaluate: expression => evaluateIn(session, expression),
+      close: () => cdp('Target.closeTarget', { targetId }),
+    }
   }
   const request = (path, method = 'GET', body) => evaluate(`fetch(${JSON.stringify(path)}, {
     method: ${JSON.stringify(method)}, headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'NJIT-Course-Checker' },
@@ -261,7 +295,14 @@ try {
   sql(`INSERT INTO Users (username, email, password_hash)
     SELECT 'verification_other', ?, password_hash FROM Users WHERE email = ?`, [other, email])
 
+  const signedOutTab = await openTab('/login')
+  await signedOutTab.wait(loginForm, 'signed-out tab before login')
+  const loginDocument = await signedOutTab.evaluate('performance.timeOrigin')
   await login(email, verificationRequired)
+  await signedOutTab.wait("Boolean(button('Logout'))", 'signed-in navigation in the other tab')
+  assert.equal(await signedOutTab.evaluate('performance.timeOrigin'), loginDocument)
+  await signedOutTab.close()
+  console.log('PASS login updated the signed-in navigation in another tab')
   assert.ok(await evaluate(`performance.timeOrigin === ${registrationDocument} && !window.dashboardMounted && window.watchlistRequests === 0`))
   assert.ok(await evaluate(text('main strong', email)))
   await clickMailpitLink()
@@ -303,7 +344,8 @@ try {
     'login fails safely when session policy is malformed'))
   assert.ok(await evaluate('!window.dashboardMounted && window.watchlistRequests === 0'))
   assert.equal(await evaluate(`fetch('/api/auth/logout', {method:'POST', headers:{
-    'Content-Type':'application/json', 'X-Requested-With':'NJIT-Course-Checker'}, body:'{}'}).then(r=>r.status)`), 204)
+    'Content-Type':'application/json', 'X-Requested-With':'NJIT-Course-Checker',
+    'X-Expected-User-Id': '${pendingUser.id}'}, body:'{}'}).then(r=>r.status)`), 204)
   console.log('PASS login recovered a missing policy through /me and blocked access for a malformed session policy')
   console.log('PASS unverified login, direct protected route and API guards, logout, health and checker ingestion')
 
@@ -373,6 +415,9 @@ try {
 
   await navigate(replacement)
   await confirmedPage()
+  const verificationTab = await openTab(requiredPath)
+  await verificationTab.wait(requiredForm, 'restricted session in a second tab')
+  const requiredDocument = await verificationTab.evaluate('performance.timeOrigin')
   const before = await evaluate('window.verificationPosts')
   await evaluate("window.holdVerification = true; button('Verify email').click()")
   await waitPage("button('Verify email').disabled", 'pending confirmation')
@@ -380,6 +425,11 @@ try {
   assert.equal(await evaluate('window.verificationPosts'), before + 1)
   await evaluate('window.releaseVerification(); window.holdVerification = false')
   await waitPage(text('[role=status]', 'Email verified.'), 'successful verification')
+  await verificationTab.wait("location.pathname === '/dashboard' && Boolean(button('Search Courses'))",
+    'verification automatically unlocking the original restricted tab')
+  assert.equal(await verificationTab.evaluate('performance.timeOrigin'), requiredDocument)
+  await verificationTab.close()
+  console.log('PASS verification unlocked a second tab without navigation or a reload there')
   const { user: verifiedUser } = (await request('/api/auth/me')).body
   assert.equal(verifiedUser.email_verified, true)
   assert.equal(verifiedUser.email_verification_required, false)
@@ -426,11 +476,72 @@ try {
   await message('Verify your NJIT Course Checker email', 1, other)
   assert.equal(await verified(), false)
   console.log('PASS an existing unverified account requested and received its first verification email')
-  sql('UPDATE Users SET email_verified = TRUE WHERE email = ?', [other])
-  await click('Resend verification email')
+
+  const remoteLink = await verificationLink(1, other)
+  const resendTab = await openTab(requiredPath)
+  await resendTab.wait(requiredForm, 'a second restricted tab for the resend conflict')
+  // Prevent return events from revalidating before the explicit status and resend actions.
+  const suppressReturnEvents = `window.addEventListener('focus', event => event.stopImmediatePropagation(), true)
+    document.addEventListener('visibilitychange', event => event.stopImmediatePropagation(), true)`
+  await evaluate(suppressReturnEvents)
+  await resendTab.evaluate(suppressReturnEvents)
+  const { browserContextId } = await cdp('Target.createBrowserContext')
+  const remote = await openTab(remoteLink, browserContextId)
+  await login(other, () => remote.wait(confirmForm, 'verification on a separate browser profile'), remote.session)
+  await remote.evaluate("button('Verify email').click()")
+  await remote.wait(text('[role=status]', 'Email verified.'), 'successful verification in a separate browser profile')
+  assert.ok(await evaluate(requiredForm))
+  await click('Check verification status')
   await dashboard()
-  assert.deepEqual(errors, [])
+  await resendTab.evaluate("button('Resend verification email').click()")
+  await resendTab.wait("location.pathname === '/dashboard' && Boolean(button('Search Courses'))",
+    'resend conflict refreshing the stale verification page')
+  await resendTab.close()
+  await cdp('Target.disposeBrowserContext', { browserContextId })
+  console.log('PASS manual status check found verification from a separate browser profile')
   console.log('PASS resend conflict refreshed a stale session and unlocked the dashboard')
+
+  await navigate('/login')
+  await login(email, dashboard)
+  await waitPage(watched, 'first account watchlist')
+  const secondTab = await openTab('/dashboard')
+  await secondTab.wait(watched, 'first account watchlist in a second tab')
+  const watchlistDocument = await secondTab.evaluate('performance.timeOrigin')
+  await secondTab.evaluate("window.holdWatchlist = true; button('Search Courses').click()")
+  await secondTab.wait('Boolean(window.releaseWatchlist)', 'the old account response waiting to parse')
+  await navigate('/login')
+  await login(other, dashboard)
+  await secondTab.wait(empty, 'the second account watchlist in the original tab')
+  assert.equal(await secondTab.evaluate('performance.timeOrigin'), watchlistDocument)
+  assert.equal(await secondTab.evaluate('window.releaseWatchlist()'), true, 'old account request was aborted')
+  assert.ok(await secondTab.evaluate(`(${empty}) && !document.querySelector('tbody')?.textContent.includes('12345')`))
+
+  // A cookie change outside the app sends no cross-tab message. A stale mutation
+  // must still be rejected by the server, and returning to the tab reloads auth.
+  const { user: otherUser } = (await request('/api/auth/me')).body
+  assert.equal((await request('/api/auth/login', 'POST', { identifier: email, password })).status, 200)
+  await secondTab.evaluate("window.dispatchEvent(new Event('focus'))")
+  await secondTab.wait(watched, 'watchlist revalidation on focus without a message')
+  const stalePatch = await evaluate(`(async () => {
+    const response = await fetch('/api/watchlist/${sql('SELECT id FROM Sections WHERE crn = ?', ['12345'])[0].id}', {
+      method: 'PATCH', body: '{"notifications_enabled":false}',
+      headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'NJIT-Course-Checker',
+        'X-Expected-User-Id': '${otherUser.id}' }
+    })
+    return { status: response.status, code: (await response.json()).code }
+  })()`)
+  assert.deepEqual(stalePatch, { status: 409, code: 'ACCOUNT_CHANGED' })
+  assert.deepEqual(sql('SELECT user_id, notifications_enabled FROM Watchlists'), [
+    { user_id: verifiedUser.id, notifications_enabled: 1 },
+  ])
+  assert.equal((await request('/api/auth/me')).body.user.id, verifiedUser.id)
+  await secondTab.evaluate("button('Logout').click()")
+  await waitPage(loginForm, 'logout propagating to the original tab')
+  await secondTab.wait(loginForm, 'logout updating the originating tab')
+  assert.equal(await secondTab.evaluate('performance.timeOrigin'), watchlistDocument)
+  await secondTab.close()
+  console.log('PASS cross-tab account switching and logout, focus revalidation, rejected stale mutation, and delayed watchlist response')
+  assert.deepEqual(errors, [])
 } finally {
   if (chrome.pid && chrome.exitCode === null && chrome.signalCode === null) {
     const exited = new Promise(resolve => chrome.once('exit', resolve))

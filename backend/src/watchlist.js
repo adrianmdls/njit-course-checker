@@ -24,6 +24,11 @@ module.exports = function createWatchlist(pool, auth) {
     next();
   });
   router.use(auth.sessionMiddleware, auth.requireAuth, auth.requireMutation);
+  router.use((req, res, next) => {
+    // Read-only clients can use the current session directly. The dashboard binds its reads to the displayed account.
+    if (['GET', 'HEAD', 'OPTIONS'].includes(req.method) && req.get('X-Expected-User-Id') === undefined) return next();
+    auth.requireAccount(req, res, next);
+  });
   router.use(express.json({ limit: '1kb' }));
   router.use((req, res, next) => {
     if (Object.keys(req.query).length) return res.status(400).json({ error: 'Watchlist does not accept query parameters' });

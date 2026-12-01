@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link, Navigate, useOutletContext } from 'react-router'
 import { authRequest, useAuth, verificationRequiredPath } from '../auth'
 
@@ -7,7 +7,7 @@ const textButton = 'font-semibold text-[#0B1733] hover:text-red-700 hover:underl
 
 export default function VerifyEmail() {
   const { link, clearLink } = useOutletContext()
-  const { user, loading, error: sessionError, refresh, logout } = useAuth()
+  const { user, loading, error: sessionError, refresh, logout, verificationChanged } = useAuth()
   const [pending, setPending] = useState(false)
   const [verified, setVerified] = useState(false)
   const [error, setError] = useState('')
@@ -17,6 +17,8 @@ export default function VerifyEmail() {
   const returnPath = restricted ? verificationRequiredPath : user || loading || verified ? '/dashboard' : '/login'
   const returnLabel = restricted ? 'Back to email verification' : returnPath === '/dashboard' ? 'Go to dashboard' : 'Log in'
 
+  useEffect(() => () => { inFlight.current = false }, [])
+
   async function handleVerify(event) {
     event.preventDefault()
     if (!token || inFlight.current) return
@@ -24,12 +26,15 @@ export default function VerifyEmail() {
     setPending(true)
     setError('')
     try {
-      await authRequest('verify-email', { token })
-      setVerified(true)
-      clearLink()
-      await refresh()
+      await authRequest('verify-email', { token }, user.id)
+      if (inFlight.current) {
+        setVerified(true)
+        clearLink()
+      }
+      await verificationChanged()
     } catch (failure) {
-      if (failure.status === 401) await refresh()
+      if (!inFlight.current) return
+      if (failure.status === 401 || failure.code === 'ACCOUNT_CHANGED') await refresh()
       else if (failure.status === 400) {
         setError('This verification link is invalid or expired. Sign in with the account that received it, or request a new email.')
       } else if (failure.status === 503) {

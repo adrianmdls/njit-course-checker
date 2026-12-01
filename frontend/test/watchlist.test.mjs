@@ -7,6 +7,7 @@ const notifyButton = host => host.find(node => node.type === 'button' && node.pr
 test('watchlist reloads auth for verification denial and displays unrelated failures normally', async () => {
   for (const response of [
     reply(403, { code: 'EMAIL_VERIFICATION_REQUIRED' }),
+    reply(409, { code: 'ACCOUNT_CHANGED' }),
     reply(403, { error: 'Invalid request origin' }),
     null,
   ]) {
@@ -14,11 +15,11 @@ test('watchlist reloads auth for verification denial and displays unrelated fail
     const harness = await componentHarness(async () => {
       if (!response) throw new TypeError('Network error')
       return response
-    }, { refresh: verificationDenied => refreshes.push(verificationDenied) })
+    }, { user: { id: 1 }, refresh: verificationDenied => refreshes.push(verificationDenied) })
     const host = await harness.mount('../src/pages/Dashboard.jsx', 'default')
     await host.flush()
     if ((await response?.json())?.code) {
-      assert.deepEqual(refreshes, [true])
+      assert.deepEqual(refreshes, [response.status === 403 ? true : undefined])
       assert.throws(() => host.find(node => node.props.role === 'alert'), /Element not found/)
     } else {
       assert.deepEqual(refreshes, [])
@@ -84,7 +85,7 @@ test('Notify saves both boolean states, prevents duplicate clicks, and preserves
     const response = deferred()
     updates.push({ url, options, response })
     return response.promise
-  }, { user: { email_verified: false }, refresh() { authRefreshes++ } })
+  }, { user: { id: 5, email_verified: false }, refresh() { authRefreshes++ } })
   const host = await harness.mount('../src/pages/Dashboard.jsx', 'default')
   await host.flush()
 
@@ -99,6 +100,7 @@ test('Notify saves both boolean states, prevents duplicate clicks, and preserves
   assert.equal(url, '/api/watchlist/42')
   assert.equal(options.credentials, 'same-origin')
   assert.equal(options.headers['X-Requested-With'], 'NJIT-Course-Checker')
+  assert.equal(options.headers['X-Expected-User-Id'], '5')
   assert.equal(options.headers['Content-Type'], 'application/json')
   assert.deepEqual(JSON.parse(options.body), { notifications_enabled: true })
   assert.equal(toggle().props['aria-busy'], true)
@@ -133,7 +135,19 @@ test('Notify saves both boolean states, prevents duplicate clicks, and preserves
   await host.flush()
   assert.equal(authRefreshes, 1)
   assert.equal(toggle().props['aria-pressed'], false)
+  const changed = toggle().props.onClick()
+  updates.at(-1).response.resolve(reply(409, { code: 'ACCOUNT_CHANGED' }))
+  await changed
+  await host.flush()
+  assert.equal(authRefreshes, 2)
+  assert.equal(toggle().props['aria-pressed'], false)
+
+  const oldResponse = toggle().props.onClick()
   host.unmount()
+  assert.ok(updates.at(-1).options.signal.aborted)
+  updates.at(-1).response.resolve(reply(401))
+  await oldResponse
+  assert.equal(authRefreshes, 2, 'a response for the old dashboard cannot refresh the new session')
 })
 
 test('watchlist preserves varied course codes, terms, statuses and historical observations', async () => {

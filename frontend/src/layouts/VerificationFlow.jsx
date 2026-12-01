@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Outlet, useLocation, useNavigate } from 'react-router'
+import { useAuth } from '../auth'
 
 function readToken(hash) {
   const params = new URLSearchParams(hash.slice(1))
@@ -12,6 +13,7 @@ function readToken(hash) {
 export default function VerificationFlow() {
   const { pathname, hash, key, state } = useLocation()
   const navigate = useNavigate()
+  const { user } = useAuth()
   const [link, setLink] = useState(null)
   const incoming = pathname === '/verify-email' && Boolean(hash)
   const flow = state?.verification
@@ -26,7 +28,7 @@ export default function VerificationFlow() {
 
   if (incoming) return <p role="status" className="p-10">Opening verification link…</p>
   const current = link?.id === flow ? link : null
-  return <Outlet key={key} context={{
+  return <Outlet key={`${key}:${user?.id ?? ''}`} context={{
     link: current,
     clearLink: () => setLink(latest => latest === current ? null : latest),
   }} />

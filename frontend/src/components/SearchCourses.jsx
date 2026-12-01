@@ -1,7 +1,7 @@
 
 import { useEffect, useRef, useState } from 'react'
 import { Search, BookmarkPlus, Check, ChevronDown } from 'lucide-react'
-import { recoverApplicationAccess, useAuth } from '../auth'
+import { recoverApplicationAccess, sessionFetch, useAuth } from '../auth'
 import departmentNames from '../data/departmentNames'
 import { termLabel } from '../utils/courseFormatting'
 import LastSeen from './LastSeen'
@@ -57,7 +57,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
     const controller = new AbortController()
     async function loadOptions() {
       try {
-        const response = await fetch('/api/courses/options', {
+        const response = await sessionFetch('/api/courses/options', {
           credentials: 'same-origin', signal: controller.signal,
         })
         if (controller.signal.aborted) return
@@ -96,7 +96,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
 
     try {
       const params = new URLSearchParams({ ...filters, limit: '50', offset: String(offset) })
-      const response = await fetch(`/api/courses?${params}`, {
+      const response = await sessionFetch(`/api/courses?${params}`, {
         credentials: 'same-origin', signal: controller.signal,
       })
       if (controller.signal.aborted || activeRequest.current !== controller) return

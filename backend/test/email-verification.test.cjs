@@ -13,6 +13,7 @@ const {
 
 const origin = 'http://localhost:8080';
 const password = 'disposable test password only';
+const forUser = id => ({ 'X-Expected-User-Id': String(id) });
 
 async function startAuth(t, pool) {
   const auth = await createAuth(pool);
@@ -179,8 +180,8 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
   const request = await startAuth(t, appPool);
   const restricted = { error: 'Email verification required', code: 'EMAIL_VERIFICATION_REQUIRED' };
   let primary, other, primaryCookie, initialToken, otherToken, secondToken, lastToken;
-  const verify = token => request('verify-email', primaryCookie, { token });
-  const resend = () => request('resend-verification', primaryCookie, {});
+  const verify = token => request('verify-email', primaryCookie, { token }, forUser(primary.id));
+  const resend = () => request('resend-verification', primaryCookie, {}, forUser(primary.id));
   const makeEligible = () => pool.execute(`UPDATE EmailVerificationTokens
     SET issued_at = UTC_TIMESTAMP(6) - INTERVAL 61 SECOND WHERE user_id = ?`, [primary.id]);
   async function withDatabaseFailure(operation, table, callback, errorNumber = 1644) {
@@ -250,6 +251,12 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
       assert.equal((await request(path, primaryCookie, {}, { Origin: 'https://example.invalid' })).status, 403);
       assert.equal((await request(path, primaryCookie, {}, { 'X-Requested-With': '' })).status, 403);
       assert.equal((await request(path, primaryCookie, {}, { 'Content-Type': 'text/plain' })).status, 415);
+      for (const headers of [{}, forUser(other.id)]) {
+        const response = await request(path, primaryCookie, { token: initialToken },
+          { 'X-Forwarded-For': '192.0.2.13', ...headers });
+        assert.equal(response.status, 409);
+        assert.equal((await response.json()).code, 'ACCOUNT_CHANGED');
+      }
     }
     const invalid = { error: 'Invalid or expired verification token' };
     for (const token of [null, initialToken + '=', randomBytes(32).toString('base64url'), otherToken]) {
@@ -330,18 +337,18 @@ test('MariaDB verification transactions, auth behavior, and concurrent issuance'
     assert.deepEqual(await protectedResponse.json(), restricted);
     assert.equal(await issuance(legacyUser.id), undefined);
     assert.equal((await request('resend-verification', legacyCookie, undefined, headers)).status, 404);
-    assert.equal((await request('resend-verification', legacyCookie, {}, headers)).status, 202);
+    assert.equal((await request('resend-verification', legacyCookie, {}, { ...headers, ...forUser(legacyUser.id) })).status, 202);
     await activeToken(legacyUser.id);
     assert.equal((await user(legacyUser.username)).email_verified, 0);
     for (let i = 0; i < 9; i++) {
-      const response = await request('resend-verification', primaryCookie, {}, headers);
+      const response = await request('resend-verification', primaryCookie, {}, { ...headers, ...forUser(primary.id) });
       assert.equal(response.status, 409);
     }
-    const limited = await request('resend-verification', otherCookie, {}, headers);
+    const limited = await request('resend-verification', otherCookie, {}, { ...headers, ...forUser(other.id) });
     assert.equal(limited.status, 429);
     assert.ok(Number(limited.headers.get('retry-after')) > 0);
-    assert.equal((await request('resend-verification', primaryCookie, {}, { 'X-Forwarded-For': '192.0.2.12' })).status, 409);
-    assert.equal((await request('logout', legacyCookie, {})).status, 204);
+    assert.equal((await request('resend-verification', primaryCookie, {}, { 'X-Forwarded-For': '192.0.2.12', ...forUser(primary.id) })).status, 409);
+    assert.equal((await request('logout', legacyCookie, {}, forUser(legacyUser.id))).status, 204);
     assert.equal((await request('me', legacyCookie)).status, 401);
   });
 });

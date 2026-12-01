@@ -53,9 +53,9 @@ async function serve(pool) {
     get: (query = 'term=202710&subject=CS', cookie = validCookie, headers = {}) => fetch(`${base}/api/courses?${query}`, {
       headers: { Cookie: cookie, ...headers },
     }),
-    post: (path, body, cookie = '') => fetch(`${base}/api/auth/${path}`, {
+    post: (path, body, cookie = '', headers = {}) => fetch(`${base}/api/auth/${path}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', Origin: process.env.APP_ORIGIN,
-        'X-Requested-With': 'NJIT-Course-Checker', Cookie: cookie }, body: JSON.stringify(body),
+        'X-Requested-With': 'NJIT-Course-Checker', Cookie: cookie, ...headers }, body: JSON.stringify(body),
     }),
     async close() {
       await new Promise(resolve => server.close(resolve));
@@ -194,6 +194,7 @@ test('MariaDB course search with real login, filters, all sort directions, pagin
       assert.equal((await api.post('register', credentials)).status, 201);
       const login = await api.post('login', { identifier: credentials.username, password: credentials.password });
       assert.equal(login.status, 200);
+      const { user } = await login.json();
       const cookie = login.headers.get('set-cookie').split(';')[0];
       const [beforeOptions] = await pool.query('SELECT * FROM Sections ORDER BY id');
       assert.deepEqual(await (await api.options(cookie)).json(), { terms: [
@@ -278,7 +279,7 @@ test('MariaDB course search with real login, filters, all sort directions, pagin
       assert.equal(unavailable.status, 503);
       assert.deepEqual(await unavailable.json(), { error: 'Service temporarily unavailable' });
       assert.equal((await api.options(cookie)).status, 503);
-      assert.equal((await api.post('logout', {}, cookie)).status, 204);
+      assert.equal((await api.post('logout', {}, cookie, { 'X-Expected-User-Id': String(user.id) })).status, 204);
       assert.equal((await api.get('term=202710&subject=CS', cookie)).status, 401);
     } finally {
       if (api) await api.close();

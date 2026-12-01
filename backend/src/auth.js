@@ -103,6 +103,12 @@ module.exports = async function createAuth(pool) {
     req.user = safeUser(users[0]);
     next();
   }
+  function requireAccount(req, res, next) {
+    if (req.get('X-Expected-User-Id') !== String(req.user.id)) {
+      return res.status(409).json({ error: 'The signed-in account has changed', code: 'ACCOUNT_CHANGED' });
+    }
+    next();
+  }
   // Application routers use this gate. Verification routes use requireSession.
   function requireAuth(req, res, next) {
     return requireSession(req, res, () => {
@@ -143,13 +149,13 @@ module.exports = async function createAuth(pool) {
     if (!verificationKey) return res.status(503).json({ error: 'Email verification is unavailable' });
     next();
   }
-  router.post('/verify-email', requireSession, requireVerificationEnabled, async (req, res) => {
+  router.post('/verify-email', requireSession, requireVerificationEnabled, requireAccount, async (req, res) => {
     if (!await verifyEmail(pool, req.user.id, req.body?.token)) {
       return res.status(400).json({ error: 'Invalid or expired verification token' });
     }
     res.sendStatus(204);
   });
-  router.post('/resend-verification', requireSession, requireVerificationEnabled, async (req, res) => {
+  router.post('/resend-verification', requireSession, requireVerificationEnabled, requireAccount, async (req, res) => {
     const result = await resendVerification(pool, verificationKey, req.user.id);
     if (result.status === 'unavailable') {
       return res.status(409).json({ error: 'Unable to request email verification' });
@@ -177,13 +183,13 @@ module.exports = async function createAuth(pool) {
     delete user.password_hash;
     res.json({ user: safeUser(user) });
   });
-  router.post('/logout', async (req, res) => {
+  router.post('/logout', requireSession, requireAccount, async (req, res) => {
     await changeSession(req, 'destroy');
     res.clearCookie(cookieName, { httpOnly: true, sameSite: 'lax', secure: production, path: '/' });
     res.sendStatus(204);
   });
   router.get('/me', requireSession, (req, res) => res.json({ user: req.user }));
-  return { router, sessionMiddleware, requireAuth, requireMutation, async close() {
+  return { router, sessionMiddleware, requireAuth, requireMutation, requireAccount, async close() {
     clearInterval(cleanup);
     await store.close();
   } };

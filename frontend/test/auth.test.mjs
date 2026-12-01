@@ -3,6 +3,100 @@ import assert from 'node:assert/strict'
 import { componentHarness, deferred, reply } from './component-harness.mjs'
 
 const user = { id: 1, username: 'watcher', email_verification_required: false }
+
+test('tabs re-read the shared session after login, account change, verification and logout', async () => {
+  const windows = [new EventTarget(), new EventTarget()]
+  let session = null
+  const second = { id: 2, username: 'second', email_verification_required: true }
+  for (const window of windows) {
+    window.localStorage = {
+      setItem(key, newValue) {
+        assert.match(newValue, /^\d+-0\.\d+$/)
+        for (const other of windows.filter(other => other !== window)) {
+          other.dispatchEvent(Object.assign(new Event('storage'), { key, newValue }))
+        }
+      },
+    }
+  }
+  const hosts = []
+  for (const window of windows) {
+    const harness = await componentHarness(async (url, options) => {
+      if (url.endsWith('/login')) {
+        session = JSON.parse(options.body).identifier === user.username ? user : second
+      } else if (url.endsWith('/logout')) {
+        assert.equal(options.headers['X-Expected-User-Id'], String(session.id))
+        session = null
+        return reply(204)
+      }
+      return session ? reply(200, { user: session }) : reply(401)
+    }, undefined, { window })
+    hosts.push(await harness.mount('../src/auth.jsx', 'AuthProvider'))
+  }
+  const [first, other] = hosts
+  await first.tree.props.value.login(user.username, 'password')
+  await other.flush()
+  assert.equal(other.tree.props.value.user, user)
+  await other.tree.props.value.login(second.username, 'password')
+  await first.flush()
+  assert.equal(first.tree.props.value.user, second)
+  session = { ...second, email_verification_required: false }
+  await first.tree.props.value.verificationChanged()
+  await other.flush()
+  assert.equal(other.tree.props.value.user, session)
+  await other.tree.props.value.logout()
+  await first.flush()
+  assert.equal(first.tree.props.value.user, null)
+  hosts.forEach(host => host.unmount())
+})
+
+test('returning to a tab revalidates without a broadcast and ignores older session responses', async () => {
+  const oldest = deferred()
+  const second = { ...user, id: 2, username: 'second' }
+  const window = new EventTarget()
+  const document = new EventTarget()
+  let reads = 0
+  const harness = await componentHarness(async () => {
+    reads++
+    if (reads === 1) return oldest.promise
+    return reads < 4 ? reply(200, { user: second }) : reply(401)
+  }, undefined, { window, document })
+  const host = await harness.mount('../src/auth.jsx', 'AuthProvider')
+  window.dispatchEvent(new Event('focus'))
+  await host.flush()
+  oldest.resolve(reply(200, { user }))
+  await host.flush()
+  assert.equal(host.tree.props.value.user, second)
+  document.visibilityState = 'visible'
+  document.dispatchEvent(new Event('visibilitychange'))
+  await host.flush()
+  assert.equal(host.tree.props.value.user, second)
+  window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
+  await host.flush()
+  assert.equal(host.tree.props.value.user, null)
+  host.unmount()
+})
+
+test('a failed local login keeps the session established by another tab', async () => {
+  const failedLogin = deferred(), oldRead = deferred()
+  const window = new EventTarget()
+  let reads = 0
+  const harness = await componentHarness(async url => {
+    if (url.endsWith('/login')) return failedLogin.promise
+    if (++reads === 1) return reply(401)
+    if (reads === 2) return oldRead.promise
+    return reply(200, { user })
+  }, undefined, { window })
+  const host = await harness.mount('../src/auth.jsx', 'AuthProvider')
+  const failure = assert.rejects(host.tree.props.value.login('wrong', 'password'), /Invalid credentials/)
+  window.dispatchEvent(Object.assign(new Event('storage'), { key: 'njit:session-change', newValue: 'changed' }))
+  failedLogin.resolve(reply(401, { error: 'Invalid credentials' }))
+  await failure
+  oldRead.resolve(reply(401))
+  await host.flush()
+  assert.equal(host.tree.props.value.user, user)
+  host.unmount()
+})
+
 async function provider(me) {
   const harness = await componentHarness(url => url.endsWith('/me') ? me.promise
     : Promise.resolve(url.endsWith('/logout') ? reply(204) : reply(200, { user })))
@@ -86,7 +180,7 @@ test('the route guard directs users according to the server verification require
     [{ email_verified: false, email_verification_required: false }, false, 'Outlet'],
     [{ email_verified: false, email_verification_required: false }, true, '/dashboard'],
   ]) {
-    const harness = await componentHarness(assert.fail, { user })
+    const harness = await componentHarness(assert.fail, { user: user && { id: 1, ...user } })
     const host = await harness.mount('../src/auth.jsx', 'RequireAuth', { verificationPage })
     assert.equal(host.tree.props.to ?? host.tree.type, expected)
   }
@@ -99,6 +193,7 @@ test('login resolves incomplete verification policy through /me and rejects an i
     [{ email_verification_required: 'false' }, restricted],
     [{ id: 1 }, { id: 1 }],
     [{ id: 1 }, { email_verification_required: null }],
+    [{ email_verification_required: false }, { email_verification_required: false }],
   ]) {
     let reads = 0
     const harness = await componentHarness(async url => url.endsWith('/login')

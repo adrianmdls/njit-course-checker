@@ -14,7 +14,7 @@ export const reply = (status, data, headers = {}) => ({
 })
 const same = (a, b) => a && b && a.length === b.length && a.every((value, i) => Object.is(value, b[i]))
 
-export async function componentHarness(fetch, auth = { refresh() {} }, globals = {}, router = {}) {
+export async function componentHarness(fetch, auth = { user: { id: 1 }, refresh() {} }, globals = {}, router = {}) {
   let active
   const element = (type, props, ...children) => ({ type, props: { ...props, children: children.flat(Infinity) } })
   const hooks = {
@@ -46,7 +46,10 @@ export async function componentHarness(fetch, auth = { refresh() {} }, globals =
       }
     },
   }
-  const context = vm.createContext({ fetch, AbortController, URLSearchParams, element, setTimeout, clearTimeout, setInterval, clearInterval, ...globals })
+  const context = vm.createContext({
+    fetch, AbortController, URLSearchParams, element, setTimeout, clearTimeout, setInterval, clearInterval,
+    window: new EventTarget(), document: new EventTarget(), ...globals,
+  })
   const modules = new Map()
   function synthetic(name, values) {
     const module = new vm.SyntheticModule(Object.keys(values), function () {

@@ -10,6 +10,25 @@ const alert = host => host.find(node => node.props.role === 'alert').props.child
 const submit = host => host.find(node => node.type === 'form').props.onSubmit({ preventDefault() {} })
 const resendButton = host => host.find(node => node.type === 'button').props
 
+test('the manual verification check shows pending and still-unverified status', async () => {
+  const session = deferred()
+  const harness = await componentHarness(assert.fail, { user, refresh: (_denied, options) => {
+    assert.equal(options.background, true)
+    return session.promise
+  } })
+  const host = await harness.mount(requiredPage, 'default')
+  const check = label => host.find(node => node.type === 'button' && node.props.children.includes(label)).props
+  const pending = check('Check verification status').onClick()
+  await host.flush()
+  assert.equal(check('Checking…').disabled, true)
+  session.resolve(user)
+  await pending
+  await host.flush()
+  assert.equal(check('Check verification status').disabled, false)
+  assert.equal(host.find(node => node.props.role === 'status').props.children[0], 'Your email is still unverified.')
+  host.unmount()
+})
+
 async function verification(fetch, { link = { token, id: 'flow' }, auth = { user }, clearLink = () => {} } = {}) {
   const harness = await componentHarness(fetch, auth, {}, { useOutletContext: () => ({ link, clearLink }) })
   return harness.mount(verify, 'default')
@@ -59,10 +78,11 @@ test('verification waits for confirmation, blocks duplicate requests, and clears
     assert.equal(request.method, 'POST')
     assert.equal(request.credentials, 'same-origin')
     assert.equal(request.headers['X-Requested-With'], 'NJIT-Course-Checker')
+    assert.equal(request.headers['X-Expected-User-Id'], String(user.id))
     assert.equal(JSON.parse(request.body).token, token)
     events.push('posted')
     return response.promise
-  }, { auth: { user, refresh: () => events.push('refreshed') }, clearLink: () => events.push('cleared') })
+  }, { auth: { user, verificationChanged: () => events.push('refreshed') }, clearLink: () => events.push('cleared') })
   assert.deepEqual(events, [])
   assert.equal(host.find(node => node.type === 'Link').props.to, '/verification-required')
   const pending = submit(host)
@@ -101,6 +121,7 @@ test('resend shares CSRF handling, blocks duplicates and reports an empty 202 as
     sent++
     assert.equal(path, '/api/auth/resend-verification')
     assert.equal(request.headers['X-Requested-With'], 'NJIT-Course-Checker')
+    assert.equal(request.headers['X-Expected-User-Id'], String(user.id))
     assert.equal(request.body, '{}')
     return response.promise
   }, { user })
