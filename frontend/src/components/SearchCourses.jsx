@@ -4,10 +4,9 @@ import { Search, BookmarkPlus, Check, ChevronDown } from 'lucide-react'
 import { recoverApplicationAccess, sessionFetch, useAuth } from '../auth'
 import departmentNames from '../data/departmentNames'
 import { termLabel } from '../utils/courseFormatting'
+import { useTableOverflow } from '../utils/useTableOverflow'
 import LastSeen from './LastSeen'
 import CourseAvailabilityInfo from './CourseAvailabilityInfo'
-
-const filterControlClass = 'h-12 w-full min-w-0 rounded-md border border-slate-300 bg-white px-4 text-base text-slate-900 outline-none focus:border-red-700 focus:ring-2 focus:ring-red-700/20 disabled:cursor-not-allowed disabled:border-slate-200 disabled:bg-slate-100 disabled:text-slate-500'
 
 const preferenceKey = userId => `njit:course-search:v1:${userId}`
 
@@ -33,7 +32,7 @@ function savePreference(userId, term, department) {
 
 function FilterChevron() {
   return <ChevronDown size={18} aria-hidden="true"
-    className="pointer-events-none absolute top-1/2 right-4 -translate-y-1/2 text-slate-500" />
+    className="pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 text-slate-600" />
 }
 
 export default function SearchCourses({ courses, onAdd, watchlistReady, pendingId }) {
@@ -49,6 +48,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
   const [activeDepartment, setActiveDepartment] = useState(-1)
   const departmentInput = useRef(null)
   const departmentList = useRef(null)
+  const resultsScroller = useRef(null)
   const [courseNumber, setCourseNumber] = useState('')
   const [status, setStatus] = useState('')
   const [sort, setSort] = useState('course')
@@ -65,6 +65,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
   const selectedTerm = options?.terms.find(entry => entry.code === term)
   const departments = selectedTerm?.departments ?? []
   const canSearch = Boolean(selectedTerm) && departments.includes(department)
+  const resultsOverflow = useTableOverflow(resultsScroller, Boolean(results?.length))
 
   const departmentLabel = code => departmentNames[code] ? `${code} — ${departmentNames[code]}` : code
   const normalizeDepartment = text => text.replace(/[–—]/g, ' ').trim().replace(/\s+/g, ' ').toLowerCase()
@@ -228,7 +229,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
     <section className="mt-6">
       <form
         onSubmit={handleSearch}
-        className="grid grid-cols-1 items-end gap-5 rounded-lg bg-slate-50 p-6 md:grid-cols-3"
+        className="grid grid-cols-1 items-end gap-4 rounded-lg bg-slate-50 p-3 sm:grid-cols-2 sm:p-5 lg:grid-cols-3"
       >
         <div>
           <label htmlFor="search-term" className="mb-2 block font-semibold">
@@ -253,7 +254,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
                 resetDepartmentInput()
                 if (nextTerm) savePreference(userId, code, nextDepartment)
               }}
-              className={`${filterControlClass} appearance-none pr-12`}
+              className="field appearance-none pr-12"
             >
               {!options?.terms.length && <option value="">{optionsLoading ? 'Loading terms…'
                 : optionsError ? 'Terms unavailable' : 'No local terms available'}</option>}
@@ -270,7 +271,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
           }
         }}>
           <label htmlFor="search-department" className="mb-2 block font-semibold">Department</label>
-          <div className="relative">
+          <div className="relative grid">
             <input
               ref={departmentInput}
               id="search-department"
@@ -313,13 +314,14 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
                   setActiveDepartment(-1)
                 }
               }}
-              className={`${filterControlClass} ${department || departmentText ? 'pr-20' : 'pr-12'}`}
+              className={`field peer col-start-1 row-start-1 ${department || departmentText ? 'pr-14' : 'pr-12'} ${department ? 'text-transparent focus:text-slate-900' : ''}`}
             />
-            <FilterChevron />
+            {department && <span aria-hidden="true" className="pointer-events-none z-10 col-start-1 row-start-1 self-center py-2 pr-14 pl-3 text-slate-900 wrap-anywhere peer-focus:invisible">{departmentLabel(department)}</span>}
+            {!department && !departmentText && <FilterChevron />}
             {(department || departmentText) && <button
               type="button" aria-label="Clear department"
               onClick={() => { chooseDepartment(''); setDepartmentOpen(true); departmentInput.current?.focus() }}
-              className="absolute inset-y-1 right-11 w-8 cursor-pointer rounded-md text-xl hover:bg-slate-100"
+              className="action action-icon absolute top-1/2 right-0.5 z-10 -translate-y-1/2 py-0 text-xl"
             >×</button>}
             {departmentOpen && <div className="absolute inset-x-0 top-full z-30 mt-1 overflow-hidden rounded-md border border-slate-200 bg-white shadow-sm">
               <ul id="department-options" ref={departmentList} role="listbox" aria-label="Departments"
@@ -349,7 +351,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
             value={courseNumber}
             onChange={(event) => setCourseNumber(event.target.value)}
             placeholder="e.g., 280, 340, 490"
-            className={filterControlClass}
+            className="field"
           />
         </div>
 
@@ -360,7 +362,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
               id="search-status"
               value={status}
               onChange={(event) => setStatus(event.target.value)}
-              className={`${filterControlClass} appearance-none pr-12`}
+              className="field appearance-none pr-12"
             >
               <option value="">All Statuses</option>
               <option value="OPEN">Open</option>
@@ -378,7 +380,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
               id="search-sort"
               value={sort}
               onChange={(event) => setSort(event.target.value)}
-              className={`${filterControlClass} appearance-none pr-12`}
+              className="field appearance-none pr-12"
             >
               <option value="course">Course</option>
               <option value="crn">CRN</option>
@@ -395,7 +397,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
               id="search-order"
               value={order}
               onChange={(event) => setOrder(event.target.value)}
-              className={`${filterControlClass} appearance-none pr-12`}
+              className="field appearance-none pr-12"
             >
               <option value="asc">Ascending</option>
               <option value="desc">Descending</option>
@@ -404,58 +406,64 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
           </div>
         </div>
 
-        <div className="flex flex-col gap-3 sm:flex-row md:col-span-3">
+        <div className="flex flex-col gap-3 sm:col-span-full sm:flex-row">
           <button
             type="submit"
             disabled={loading || !canSearch}
-            className="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-md bg-[#D60000] px-6 py-3 font-semibold text-white hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+            aria-busy={loading}
+            className="action action-primary flex-1"
           >
             <Search size={20} aria-hidden="true" />
             {loading ? 'Searching…' : 'Search Courses'}
           </button>
           <button type="button" disabled={!selectedTerm} onClick={clearFilters}
-            className="cursor-pointer rounded-md border border-slate-300 px-6 py-3 font-semibold hover:bg-slate-100 disabled:cursor-not-allowed disabled:opacity-60"
+            className="action action-secondary"
           >Clear filters</button>
         </div>
       </form>
 
-      {optionsLoading && <p role="status" className="mt-6 text-slate-500">{options
+      {optionsLoading && <p role="status" className="feedback mt-4">{options
         ? 'Refreshing catalog…' : 'Loading available terms and departments…'}</p>}
-      {optionsError && <p role="alert" className="mt-6 text-red-600">{optionsError}</p>}
+      {optionsError && <p role="alert" className="feedback feedback-error mt-4">{optionsError}</p>}
       {!optionsLoading && !optionsError && options?.terms.length === 0 && (
-        <p role="status" className="mt-6 text-slate-500">No searchable local catalog data is available. Refresh the catalog to check for updates.</p>
+        <p role="status" className="feedback mt-4">No searchable local catalog data is available. Refresh the catalog to check for updates.</p>
       )}
       {!optionsLoading && !optionsError && selectedTerm && !departments.length && (
-        <p role="status" className="mt-6 text-slate-500">No searchable departments are available for {termLabel(term)} yet. Refresh the catalog after course data is synchronized.</p>
+        <p role="status" className="feedback mt-4">No searchable departments are available for {termLabel(term)} yet. Refresh the catalog after course data is synchronized.</p>
       )}
       {(optionsError || (options && (optionsLoading || !departments.length))) && (
-        <div className="mt-6">
+        <div className="mt-3">
           <button type="button" disabled={optionsLoading} onClick={refreshOptions}
-            className="cursor-pointer rounded-md border border-slate-300 px-4 py-2 font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+            aria-busy={optionsLoading}
+            className="action action-secondary"
           >{options ? 'Refresh catalog' : 'Retry catalog options'}</button>
         </div>
       )}
-      {loading && <p role="status" className="mt-6 text-slate-500">Loading course sections…</p>}
-      {error && <p role="alert" className="mt-6 text-red-600">{error}</p>}
+      {loading && <p role="status" className="feedback mt-4">Loading course sections…</p>}
+      {error && <p role="alert" className="feedback feedback-error mt-4">{error}</p>}
       {departments.length > 0 && results === null && !loading && !error && !optionsLoading && !optionsError && (
-        <p className="mt-6 text-slate-500">{canSearch
+        <p className="feedback mt-4">{canSearch
           ? 'Search for course sections with the selected filters.'
           : 'Select a department to search.'}</p>
       )}
 
       {results?.length === 0 && (
-        <p role="status" className="mt-6 text-slate-500">{pagination.total === 0
+        <p role="status" className="feedback mt-4">{pagination.total === 0
           ? 'No matching course sections found. Try changing the course number or status, or select another department.'
           : 'No course sections are available on this page. Search again or return to an earlier page.'}</p>
       )}
 
       {results?.length > 0 && (
-        <div className="mt-8">
-          <div className="mb-4 flex items-center gap-1">
-            <h2 className="text-xl font-bold">Search Results ({pagination.total})</h2>
+        <div className="mt-5">
+          <div className="mb-2 flex items-center gap-1">
+            <h2 id="search-results-heading" className="text-xl font-bold">Search Results</h2>
             <CourseAvailabilityInfo />
           </div>
-          <div className="overflow-x-auto rounded-md border border-slate-200">
+          {resultsOverflow && <p id="search-scroll-help" className="mb-2 text-sm text-slate-600">Scroll horizontally to see all columns.</p>}
+          <div ref={resultsScroller} className="overflow-x-auto rounded-md border border-slate-200"
+            tabIndex={resultsOverflow ? 0 : undefined} role={resultsOverflow ? 'region' : undefined}
+            aria-labelledby={resultsOverflow ? 'search-results-heading' : undefined}
+            aria-describedby={resultsOverflow ? 'search-scroll-help' : undefined}>
             <table className="w-full min-w-[1000px] text-left">
               <thead className="bg-slate-50">
                 <tr>
@@ -485,13 +493,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
                       <td className="px-5 py-3 text-right tabular-nums">{section.now ?? '—'}</td>
 
                       <td className="px-5 py-3 text-center">
-                        <span className={`inline-block min-w-[88px] rounded-md px-3 py-1.5 text-center text-sm font-semibold ${
-                          section.status === 'OPEN'
-                            ? 'bg-green-100 text-green-700'
-                            : section.status === 'CLOSED'
-                              ? 'bg-red-100 text-red-600'
-                              : 'bg-slate-100 text-slate-600'
-                        }`}>
+                        <span className="badge min-w-22" data-status={statusLabel}>
                           {statusLabel}
                         </span>
                       </td>
@@ -502,14 +504,15 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
                         <button
                           type="button"
                           disabled={isWatched || !watchlistReady || pendingId !== null}
+                          aria-busy={pendingId === section.id}
                           onClick={() => onAdd(section)}
-                          className={`mx-auto flex items-center justify-center gap-2 rounded-md px-3 py-2 font-semibold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-60 ${
+                          className={`action mx-auto w-30 px-3 whitespace-nowrap ${
                             isWatched
-                              ? 'cursor-not-allowed bg-slate-100 text-slate-500'
-                              : 'cursor-pointer bg-red-100 text-[#D60000] hover:bg-red-200'
+                              ? 'disabled:cursor-default disabled:bg-green-50 disabled:text-green-800'
+                              : 'action-secondary'
                           }`}
                         >
-                          {isWatched ? <Check size={18} /> : <BookmarkPlus size={18} />}
+                          {isWatched ? <Check size={18} aria-hidden="true" className="shrink-0" /> : <BookmarkPlus size={18} aria-hidden="true" className="shrink-0" />}
                           {isWatched ? 'Added' : pendingId === section.id ? 'Adding…' : 'Add'}
                         </button>
                       </td>
@@ -532,7 +535,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
               type="button"
               disabled={loading || pagination.offset === 0}
               onClick={() => search(submittedFilters, Math.max(0, pagination.offset - pagination.limit))}
-              className="cursor-pointer rounded-md border border-slate-300 px-4 py-2 font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              className="action action-secondary"
             >
               Previous
             </button>
@@ -540,7 +543,7 @@ export default function SearchCourses({ courses, onAdd, watchlistReady, pendingI
               type="button"
               disabled={loading || pagination.offset + pagination.limit >= pagination.total}
               onClick={() => search(submittedFilters, pagination.offset + pagination.limit)}
-              className="cursor-pointer rounded-md border border-slate-300 px-4 py-2 font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+              className="action action-secondary"
             >
               Next
             </button>

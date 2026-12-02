@@ -8,6 +8,7 @@ import LastSeen from '../components/LastSeen'
 import CourseAvailabilityInfo from '../components/CourseAvailabilityInfo'
 import { termLabel } from '../utils/courseFormatting'
 import { positionFloating } from '../utils/positionFloating'
+import { useTableOverflow } from '../utils/useTableOverflow'
 
 const removalPopoverId = 'watchlist-removal'
 const availabilityOrder = ['Open', 'Closed', 'Cancelled', 'Unknown', 'Unavailable']
@@ -42,12 +43,14 @@ export default function Dashboard() {
   const [loading, setLoading] = useState(true)
   const [loaded, setLoaded] = useState(false)
   const [error, setError] = useState('')
+  const [savedMessage, setSavedMessage] = useState('')
   const [attempt, setAttempt] = useState(0)
   const [pending, setPending] = useState(null)
   const [confirmation, setConfirmation] = useState(null)
   const mutation = useRef(null)
   const revision = useRef(0)
   const watchlistHeading = useRef(null)
+  const searchTabButton = useRef(null)
   const watchlistScroller = useRef(null)
   const removalPopover = useRef(null)
   const cancelRemovalButton = useRef(null)
@@ -63,6 +66,7 @@ export default function Dashboard() {
   const openCount = rows.filter(row => row.status === 'Open').length
   const closedCount = rows.filter(row => row.status === 'Closed').length
   const otherCount = rows.length - openCount - closedCount
+  const watchlistOverflow = useTableOverflow(watchlistScroller, rows.length > 0)
 
   const focusAfterRemoval = useCallback(trigger => {
     if (trigger?.isConnected && !trigger.disabled) trigger.focus()
@@ -183,6 +187,7 @@ export default function Dashboard() {
     revision.current += 1
     setPending({ id, method })
     setError('')
+    setSavedMessage('')
     try {
       const body = add ? { section_id: id } : remove ? {} : { notifications_enabled: section.notifications_enabled !== true }
       const response = await sessionFetch(add ? '/api/watchlist' : `/api/watchlist/${id}`, {
@@ -217,6 +222,8 @@ export default function Dashboard() {
       else setCourses(current => current.some(course => course.section_id === id)
         ? current : [...current, { ...section, section_id: id, notifications_enabled: false }])
       if (add && response.status === 409) setAttempt(value => value + 1)
+      setSavedMessage(remove ? 'Section removed from your watchlist.'
+        : preference ? 'Notification preference saved.' : 'Section added to your watchlist.')
     } catch (failure) {
       if (controller.signal.aborted) return
       setError(preference ? 'Unable to save your notification preference. Please retry.'
@@ -236,12 +243,10 @@ export default function Dashboard() {
   }
 
   return (
-    <div className="mx-auto w-full max-w-[1700px] px-3 py-6 sm:px-6 md:px-12 md:py-10">
-      <div className="rounded-xl bg-white px-3 py-5 shadow-sm sm:px-5 md:px-8 md:py-6">
-
-        
-        {/* Dashboard tabs */}
-        <div className="flex justify-center gap-3 border-b border-slate-200">
+    <div className="mx-auto w-full max-w-[1700px] px-2 py-4 sm:px-5 sm:py-6 lg:px-8">
+      <h1 className="sr-only">Dashboard</h1>
+      <div className="rounded-xl bg-white px-2 py-4 shadow-sm sm:px-4 lg:px-6">
+        <div className="flex justify-center gap-2 border-b border-slate-200 sm:gap-3">
         {[
             { id: 'watchlist', label: 'Watchlist', Icon: Bookmark },
             { id: 'search', label: 'Search Courses', Icon: Search },
@@ -255,7 +260,9 @@ export default function Dashboard() {
             }`}
             >
             <button
+                ref={id === 'search' ? searchTabButton : undefined}
                 type="button"
+                aria-pressed={activeTab === id}
                 onClick={() => {
                   if (id !== 'watchlist') {
                     dismissRemoval(false)
@@ -263,14 +270,15 @@ export default function Dashboard() {
                   }
                   setActiveTab(id)
                 }}
-                className={`flex min-h-[48px] w-full cursor-pointer items-center justify-center gap-2 rounded-md px-3 py-3 text-sm font-semibold transition-colors sm:min-h-[54px] sm:min-w-[275px] sm:gap-3 sm:px-6 sm:text-lg ${
+                className={`action h-full w-full gap-1 px-1 text-sm sm:min-h-[54px] sm:min-w-[275px] sm:gap-3 sm:px-6 sm:text-lg ${
                 activeTab === id
-                    ? 'bg-[#D60000] text-white'
+                    ? 'action-primary'
                     : 'bg-slate-50 text-[#0B1733] hover:bg-slate-100'
                 }`}
             >
                 <Icon
-                size={25}
+                aria-hidden="true"
+                className="size-4 shrink-0 sm:size-6"
                 fill={
                     id === 'watchlist' && activeTab === id
                     ? 'currentColor'
@@ -284,27 +292,33 @@ export default function Dashboard() {
         </div>
 
 
-        {loading && <p role="status" className="mt-6 text-slate-500">Loading your watchlist…</p>}
-        {error && <p role="alert" className="mt-6 text-red-600">{error}</p>}
-        <span role="status" className="sr-only">{pending?.method === 'PATCH' ? 'Saving notification preference…' : ''}</span>
-        {!loading && !loaded && <button type="button" onClick={() => setAttempt(value => value + 1)} className="mt-3 rounded-md border border-slate-300 px-4 py-2 font-semibold">Retry watchlist</button>}
+        {loading && <p role="status" className="feedback mt-4">Loading your watchlist…</p>}
+        {error && <p role="alert" className="feedback feedback-error mt-4">{error}</p>}
+        <span role="status" className="sr-only">{pending?.method === 'PATCH' ? 'Saving notification preference…'
+          : pending?.method === 'POST' ? 'Adding section…'
+            : pending?.method === 'DELETE' ? 'Removing section…' : savedMessage}</span>
+        {!loading && !loaded && <button type="button" onClick={() => setAttempt(value => value + 1)} className="action action-secondary mt-3">Retry watchlist</button>}
 
         {activeTab === 'watchlist' ? (
-          <section className="mt-6" aria-labelledby="watchlist-heading">
-            <div className="mb-4 flex items-center gap-1">
+          <section className="mt-4" aria-labelledby="watchlist-heading">
+            <div className="mb-2 flex items-center gap-1">
               <h2 id="watchlist-heading" ref={watchlistHeading} tabIndex={-1} className="text-xl font-bold focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700">Watchlist</h2>
               <CourseAvailabilityInfo />
             </div>
             {loaded && !loading && (
-              <dl id="watchlist-summary" aria-label="Watchlist summary" className="mb-4 flex flex-wrap gap-2 text-sm">
-                <div className="flex gap-2 rounded-md bg-slate-100 px-3 py-1.5"><dt>Watched</dt><dd className="font-semibold tabular-nums">{rows.length}</dd></div>
-                <div className="flex gap-2 rounded-md bg-green-100 px-3 py-1.5 text-green-800"><dt>Open</dt><dd className="font-semibold tabular-nums">{openCount}</dd></div>
-                <div className="flex gap-2 rounded-md bg-red-100 px-3 py-1.5 text-red-800"><dt>Closed</dt><dd className="font-semibold tabular-nums">{closedCount}</dd></div>
-                {otherCount > 0 && <div className="flex gap-2 rounded-md bg-slate-100 px-3 py-1.5"><dt>Other</dt><dd className="font-semibold tabular-nums">{otherCount}</dd></div>}
+              <dl id="watchlist-summary" aria-label="Watchlist summary" className="mb-3 flex flex-wrap gap-2 text-sm">
+                <div className="badge gap-2"><dt>Watched</dt><dd className="tabular-nums">{rows.length}</dd></div>
+                <div className="badge gap-2" data-status="Open"><dt>Open</dt><dd className="tabular-nums">{openCount}</dd></div>
+                <div className="badge gap-2" data-status="Closed"><dt>Closed</dt><dd className="tabular-nums">{closedCount}</dd></div>
+                {otherCount > 0 && <div className="badge gap-2"><dt>Other</dt><dd className="tabular-nums">{otherCount}</dd></div>}
               </dl>
             )}
-            <p id="notify-help" className="mb-3 text-sm text-slate-600">Notify saves your preference for section openings and closings. Receiving emails requires a verified email address.</p>
-            <div ref={watchlistScroller} className="overflow-x-auto rounded-md border border-slate-200">
+            {rows.length > 0 && <p id="notify-help" className="mb-2 text-sm text-slate-600">Notify emails you about section openings and closings if you have a verified email address.</p>}
+            {watchlistOverflow && <p id="watchlist-scroll-help" className="mb-2 text-sm text-slate-600">Scroll horizontally to see all columns.</p>}
+            {rows.length > 0 && <div ref={watchlistScroller} className="overflow-x-auto rounded-md border border-slate-200"
+              tabIndex={watchlistOverflow ? 0 : undefined} role={watchlistOverflow ? 'region' : undefined}
+              aria-labelledby={watchlistOverflow ? 'watchlist-heading' : undefined}
+              aria-describedby={watchlistOverflow ? 'watchlist-scroll-help' : undefined}>
               <table className="w-full min-w-[1280px] table-fixed border-collapse text-left text-[#0B1733]">
                 <colgroup>
                   <col style={{ width: '8%' }} />
@@ -351,13 +365,7 @@ export default function Dashboard() {
                         <td className="px-3 py-3 text-right tabular-nums">{unavailable ? '—' : course.now ?? '—'}</td>
 
                         <td className="px-3 py-3 text-center">
-                          <span
-                            className={`inline-block min-w-[88px] rounded-md px-3 py-1.5 text-center text-sm font-semibold ${
-                              status === 'Open'
-                                ? 'bg-green-100 text-green-700'
-                                : status === 'Closed' ? 'bg-red-100 text-red-600' : 'bg-slate-100 text-slate-600'
-                            }`}
-                          >
+                          <span className="badge min-w-22" data-status={status}>
                             {status}
                           </span>
                           {unavailable && <p className="mt-1 text-xs text-slate-500">Previously marked unavailable; awaiting a new Banner observation.</p>}
@@ -373,7 +381,7 @@ export default function Dashboard() {
                             aria-label={`Email notifications for ${course.course} section ${course.section ?? 'unknown'} (${course.term})`}
                             aria-describedby="notify-help"
                             title={saving ? 'Saving notification preference…' : notify ? 'Notifications enabled' : 'Notifications disabled'}
-                            className="mx-auto flex min-h-10 cursor-pointer items-center justify-center gap-2 rounded-md px-2 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-60">
+                            className="mx-auto flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-md px-2 enabled:hover:bg-slate-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-60">
                             <span aria-hidden="true" className={`relative h-6 w-11 shrink-0 rounded-full transition-colors duration-150 motion-reduce:transition-none ${notify ? 'bg-[#D60000]' : 'bg-slate-500'}`}>
                               <span className={`absolute top-0.5 left-0.5 size-5 rounded-full bg-white transition-transform duration-150 motion-reduce:transition-none ${notify ? 'translate-x-5' : 'translate-x-0'}`} />
                             </span>
@@ -399,14 +407,17 @@ export default function Dashboard() {
                               setConfirmation({ id: course.section_id, userId })
                             }}
                             disabled={!ready}
+                            aria-busy={pending?.method === 'DELETE' && pending.id === course.section_id}
                             aria-haspopup="dialog"
                             aria-expanded={removalTarget?.section_id === course.section_id}
                             aria-controls={removalPopoverId}
                             aria-label={`Remove ${course.course} section ${course.section ?? "unknown"} (${course.term}) from watchlist`}
                             title={`Remove ${course.course} section ${course.section ?? "unknown"} from watchlist`}
-                            className="mx-auto flex min-h-10 cursor-pointer items-center justify-center rounded-md bg-red-50 px-3 py-2 text-red-700 hover:bg-red-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+                            className="action action-destructive mx-auto flex w-11 px-0 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700"
                           >
-                            {pending?.method === 'DELETE' && pending.id === course.section_id ? 'Removing…' : <Trash2 size={18} />}
+                            {pending?.method === 'DELETE' && pending.id === course.section_id
+                              ? <LoaderCircle size={18} aria-hidden="true" className="animate-spin motion-reduce:animate-none" />
+                              : <Trash2 size={18} aria-hidden="true" />}
                           </button>
                         </td>
                       </tr>
@@ -414,13 +425,17 @@ export default function Dashboard() {
                   })}
                 </tbody>
               </table>
-
-              {loaded && !loading && courses.length === 0 && (
-                <p className="p-8 text-center text-slate-500">
-                  Your watchlist is empty.
-                </p>
-              )}
-            </div>
+            </div>}
+            {loaded && !loading && rows.length === 0 && (
+              <div className="rounded-md bg-slate-50 p-4 text-center sm:p-6">
+                <p className="font-semibold">Your watchlist is empty.</p>
+                <p className="mt-1 text-sm text-slate-600">Find a course section to start watching its availability.</p>
+                <button type="button" onClick={() => {
+                  searchTabButton.current?.focus()
+                  setActiveTab('search')
+                }} className="action action-primary mt-3">Search for courses</button>
+              </div>
+            )}
             <div ref={removalPopover} id={removalPopoverId} popover="manual" role="dialog"
               aria-labelledby="remove-watch-heading" aria-describedby="remove-watch-description"
               className="group fixed right-auto bottom-auto m-0 w-72 max-w-[calc(100vw-24px)] overflow-visible rounded-lg border border-slate-200 bg-white text-[#0B1733] shadow-lg">
@@ -434,9 +449,9 @@ export default function Dashboard() {
                   </p>
                   <div className="mt-3 flex flex-wrap justify-end gap-2">
                     <button ref={cancelRemovalButton} type="button" onClick={() => dismissRemoval()}
-                      className="min-h-9 cursor-pointer rounded-md border border-slate-300 px-3 py-1.5 text-sm font-semibold hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700">Cancel</button>
+                      className="action action-secondary px-3 text-sm">Cancel</button>
                     <button type="button" disabled={!ready} onClick={confirmRemoval}
-                      className="min-h-9 cursor-pointer rounded-md bg-[#D60000] px-3 py-1.5 text-sm font-semibold text-white hover:bg-red-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700 disabled:cursor-not-allowed disabled:opacity-60">Remove</button>
+                      className="action action-primary px-3 text-sm">Remove</button>
                   </div>
                 </div>
               </>}

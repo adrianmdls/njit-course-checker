@@ -74,6 +74,7 @@ export async function componentHarness(fetch, auth = { user: { id: 1 }, refresh(
       : ['../components/LastSeen', './LastSeen'].includes(name) ? '../src/components/LastSeen.jsx'
       : ['../components/CourseAvailabilityInfo', './CourseAvailabilityInfo'].includes(name) ? '../src/components/CourseAvailabilityInfo.jsx'
       : name === '../utils/positionFloating' ? '../src/utils/positionFloating.js'
+      : name === '../utils/useTableOverflow' ? '../src/utils/useTableOverflow.js'
       : name === '../utils/courseFormatting' ? '../src/utils/courseFormatting.js' : name, import.meta.url)
     const { code } = transformSync(file.pathname, await readFile(file, 'utf8'), { jsx: { runtime: 'classic', pragma: 'element' } })
     const module = new vm.SourceTextModule(code, { context, identifier: file.href })

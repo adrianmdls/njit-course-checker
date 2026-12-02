@@ -1,1 +1,98 @@
 @import "tailwindcss";
+
+@theme {
+  --color-njit: #D60000;
+}
+
+@layer components {
+  .action {
+    @apply inline-flex min-h-11 cursor-pointer items-center justify-center gap-2 rounded-md px-4 py-2 text-center font-semibold transition-colors motion-reduce:transition-none;
+  }
+
+  .action-primary {
+    @apply bg-njit text-white;
+  }
+
+  .action-primary:not(:disabled):hover {
+    @apply bg-red-800;
+  }
+
+  .action-secondary {
+    @apply border border-slate-500 bg-white text-slate-900 hover:bg-slate-50;
+  }
+
+  .action-destructive {
+    @apply bg-red-50 text-red-800 hover:bg-red-100;
+  }
+
+  .action-inline {
+    @apply px-0 text-slate-800 underline decoration-slate-500 underline-offset-4 hover:text-red-800;
+  }
+
+  .action-icon {
+    @apply min-w-11 px-0 text-slate-600 hover:bg-slate-100 hover:text-slate-900;
+  }
+
+  .action:disabled {
+    @apply cursor-not-allowed border-slate-400 bg-slate-100 text-slate-600;
+  }
+
+  .action[aria-busy="true"] {
+    @apply cursor-progress;
+  }
+
+  .field {
+    @apply min-h-12 w-full min-w-0 rounded-md border border-slate-500 bg-white px-3 py-2 text-base text-slate-900;
+    @apply placeholder:text-slate-500 disabled:cursor-not-allowed disabled:border-slate-400 disabled:bg-slate-100 disabled:text-slate-600;
+  }
+
+  .field[aria-invalid="true"] {
+    @apply border-red-700;
+  }
+
+  .badge {
+    @apply inline-flex min-h-8 items-center justify-center rounded-md bg-slate-100 px-3 py-1.5 text-center text-sm leading-5 font-semibold text-slate-700;
+  }
+
+  .badge[data-status="Open"] {
+    @apply bg-green-100 text-green-800;
+  }
+
+  .badge[data-status="Closed"] {
+    @apply bg-red-100 text-red-800;
+  }
+
+  .feedback {
+    @apply rounded-md bg-slate-100 px-3 py-2 text-sm text-slate-700 wrap-anywhere;
+  }
+
+  .feedback-error {
+    @apply bg-red-50 text-red-800;
+  }
+
+  .feedback-success {
+    @apply bg-green-50 text-green-900;
+  }
+
+  .feedback-warning {
+    @apply bg-amber-50 text-amber-950;
+  }
+
+  .field-error {
+    @apply text-sm text-red-800 wrap-anywhere;
+  }
+
+  .auth-layout {
+    @apply flex flex-1 flex-col items-center px-4 py-6 sm:justify-center sm:py-10;
+  }
+
+  .auth-card {
+    @apply w-full min-w-0 rounded-xl bg-white p-5 shadow-sm sm:p-8;
+  }
+}
+
+@layer base {
+  :where(a, button, input, select, summary, [tabindex]):focus-visible {
+    @apply outline-2 outline-offset-2 outline-red-700;
+  }
+}

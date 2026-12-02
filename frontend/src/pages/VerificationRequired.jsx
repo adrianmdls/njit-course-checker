@@ -117,8 +117,8 @@ export default function VerificationRequired() {
   }
 
   return (
-    <div className="flex items-center justify-center px-4 py-8 sm:min-h-[calc(100vh-80px)] sm:py-10">
-      <section className="w-full max-w-md space-y-5 rounded-xl bg-white p-6 shadow-sm sm:p-8">
+    <div className="auth-layout">
+      <section className="auth-card max-w-md space-y-5">
         <div className="space-y-3 text-center">
           <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-red-50 text-[#D60000]">
             <Mail size={24} aria-hidden="true" />
@@ -135,7 +135,8 @@ export default function VerificationRequired() {
             type="button"
             onClick={() => requestVerification()}
             disabled={Boolean(pending) || coolingDown}
-            className="cursor-pointer rounded-md bg-[#D60000] px-4 py-3 font-semibold text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60"
+            aria-busy={pending === 'resend-verification'}
+            className="action action-primary"
           >
             {pending === 'resend-verification' ? 'Sending request…' : coolingDown ? `Resend available in ${seconds}s` : 'Resend verification email'}
           </button>
@@ -143,21 +144,22 @@ export default function VerificationRequired() {
             type="button"
             onClick={handleCheckStatus}
             disabled={checking}
-            className="cursor-pointer rounded-md border border-slate-300 px-4 py-3 font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+            aria-busy={checking}
+            className="action action-secondary"
           >
             {checking ? 'Checking…' : 'Check verification status'}
           </button>
         </div>
-        {queueStatus && <p role="status" className="text-sm">{queueStatus}</p>}
+        {queueStatus && <p role="status" className="feedback feedback-success">{queueStatus}</p>}
         {deliveryDelayed && (
-          <p role="status" className="text-sm">
-            Verification email delivery is delayed. If your link expires before it arrives, request a new email once delivery resumes.
+          <p role="status" className="feedback feedback-warning">
+            Delivery may be delayed. If your link expires, request a new verification email.
           </p>
         )}
-        {message && <p role="status" className="text-sm">{message}</p>}
-        {error && !error.correcting && <p role="alert" className="text-sm text-red-600">{error.message}</p>}
-        <details ref={correctionDetails} className="border-t border-slate-200 pt-4">
-          <summary className="cursor-pointer rounded-sm py-1 text-sm font-semibold text-slate-700 hover:text-slate-900 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#D60000]">
+        {message && <p role="status" className="feedback">{message}</p>}
+        {error && !error.correcting && <p role="alert" className="feedback feedback-error">{error.message}</p>}
+        <details ref={correctionDetails} className="border-t border-slate-200 pt-2">
+          <summary className="min-h-11 cursor-pointer rounded-sm py-3 text-sm font-semibold text-slate-700 hover:text-slate-900">
             Wrong email address?
           </summary>
           <form onSubmit={handleCorrection} noValidate className="mt-3 space-y-3">
@@ -172,15 +174,16 @@ export default function VerificationRequired() {
               aria-invalid={Boolean(emailError)}
               aria-describedby={[emailError && 'correct-email-error', coolingDown && 'correct-email-cooldown'].filter(Boolean).join(' ') || undefined}
               required
-              className="w-full rounded-md border border-slate-300 px-4 py-3 outline-none focus:border-red-600 focus:ring-2 focus:ring-red-100"
+              className="field"
             />
-            {emailError && <p id="correct-email-error" role="alert" className="text-sm text-red-600">{emailError}</p>}
-            {error?.correcting && <p role="alert" className="text-sm text-red-600">{error.message}</p>}
+            {emailError && <p id="correct-email-error" role="alert" className="field-error">{emailError}</p>}
+            {error?.correcting && <p role="alert" className="feedback feedback-error">{error.message}</p>}
             {coolingDown && <p id="correct-email-cooldown" className="text-sm">Try again in {seconds}s.</p>}
             <button
               type="submit"
               disabled={Boolean(pending) || coolingDown}
-              className="w-full cursor-pointer rounded-md border border-slate-300 px-4 py-3 font-semibold hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+              aria-busy={pending === 'change-email'}
+              className="action action-secondary w-full"
             >
               {pending === 'change-email' ? 'Updating email…' : 'Update email and send link'}
             </button>

@@ -36,23 +36,23 @@ export default function Login() {
   }
 
   return (
-    <div className="flex min-h-[calc(100vh-80px)] items-center justify-center px-4 py-10">
-      <div className="w-full max-w-[545px] rounded-xl bg-white px-9 py-10 shadow-sm">
-        <h1 className="mb-8 text-center text-4xl font-bold text-[#0B1733]">
+    <div className="auth-layout">
+      <div className="auth-card max-w-[545px]">
+        <h1 className="mb-5 text-center text-3xl font-bold sm:mb-8 sm:text-4xl">
           Login
         </h1>
 
         {location.state?.registered && (
-          <p role="status" className="mb-4">
+          <p role="status" className={`feedback mb-4 ${location.state.emailDeliveryDelayed && location.state.verificationEmailQueued ? 'feedback-warning' : 'feedback-success'}`}>
             Account created. Please log in.
             {location.state.verificationEmailQueued && (location.state.emailDeliveryDelayed
-              ? ' Your verification email was queued. Delivery is delayed. If the link expires before it arrives, log in and request another.'
+              ? ' Your verification email was queued. Delivery may be delayed. If your link expires, log in to request a new verification email.'
               : ' Check your inbox for a link to verify your email address.')}
           </p>
         )}
-        {link?.token && <p className="mb-4">Log in with the account that received the verification email.</p>}
-        {linkProblem === 'expired' && <p role="status" className="mb-4">Your verification session expired. Reopen the latest email or log in to request a new link.</p>}
-        <form onSubmit={handleSubmit} className="space-y-6">
+        {link?.token && <p className="feedback mb-4">Log in with the account that received the verification email.</p>}
+        {linkProblem === 'expired' && <p role="status" className="feedback feedback-warning mb-4">Your verification session expired. Reopen the latest email or log in to request a new link.</p>}
+        <form onSubmit={handleSubmit} className="space-y-4 sm:space-y-6">
           <div>
             <label
               htmlFor="username"
@@ -64,11 +64,10 @@ export default function Login() {
               id="username"
               type="text"
               autoComplete="username"
-              placeholder="Enter your username or email"
               value={username}
               onChange={(event) => setUsername(event.target.value)}
               required
-              className="w-full rounded-md border border-slate-300 px-4 py-3 text-base outline-none focus:border-red-600 focus:ring-2 focus:ring-red-100"
+              className="field"
             />
           </div>
 
@@ -85,36 +84,36 @@ export default function Login() {
                 id="password"
                 type={showPassword ? 'text' : 'password'}
                 autoComplete="current-password"
-                placeholder="Enter your password"
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
                 required
-                className="w-full rounded-md border border-slate-300 px-4 py-3 pr-12 text-base outline-none focus:border-red-600 focus:ring-2 focus:ring-red-100"
+                className="field pr-14"
               />
 
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="absolute inset-y-0 right-4 flex items-center cursor-pointer text-slate-400 hover:text-slate-600"
+              className="action action-icon absolute inset-y-0.5 right-0.5 py-0"
               >
-                {showPassword ? <EyeOff size={22} /> : <Eye size={22} />}
+                {showPassword ? <EyeOff size={22} aria-hidden="true" /> : <Eye size={22} aria-hidden="true" />}
               </button>
             </div>
           </div>
 
-          {error && <p role="alert" className="text-red-600">{error}</p>}
+          {error && <p role="alert" className="feedback feedback-error">{error}</p>}
           <button
             disabled={pending}
+            aria-busy={pending}
             type="submit"
-            className="w-full cursor-pointer rounded-md bg-[#D60000] px-4 py-3 font-semibold text-white transition-colors hover:bg-red-700"
+            className="action action-primary w-full"
           >
-            Login
+            {pending ? 'Logging in…' : 'Login'}
           </button>
         </form>
         <p className="mt-5 text-center text-sm text-slate-600">
           Don't have an account?{' '}
-          <Link to="/register" className="font-semibold text-[#0B1733] transition-colors hover:text-red-700 hover:underline">
+          <Link to="/register" className="action action-inline">
             Register
           </Link>
         </p>

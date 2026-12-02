@@ -17,38 +17,39 @@ export default function Header() {
   }
   const verificationRequired = user?.email_verification_required === true
 
-  const navButton =
-    'inline-flex h-[50px] shrink-0 items-center justify-center gap-2 rounded-md border px-4 py-2.5 font-semibold transition-colors'
+  const navButton = 'action w-full min-w-0 gap-1 px-1 text-sm sm:h-[50px] sm:w-auto sm:gap-2 sm:px-4 sm:text-base'
 
   function navButtonClass(path) {
-    return `${navButton} ${
+    return `${navButton} action-secondary ${
       location.pathname === path
-        ? 'bg-red-50 text-[#D60000] border-[#D60000]'
-        : 'bg-white text-[#0B1733] border-slate-300 hover:bg-slate-50'
+        ? 'border-njit bg-red-50 text-red-800 hover:bg-red-100'
+        : 'border-slate-300 text-[#0B1733]'
     }`
   }
 
   return (
     <header className="border-b border-slate-200 bg-white">
-      <div className="mx-auto flex min-h-20 max-w-[1800px] flex-col items-center justify-between gap-4 px-4 py-3 sm:px-6 lg:flex-row lg:px-12">
+      <div className="mx-auto flex max-w-[1800px] flex-col items-center justify-between gap-2 px-3 py-2 sm:min-h-20 sm:gap-3 sm:px-6 sm:py-3 lg:flex-row lg:px-12">
         <Link
           to={authDestination(user)}
           state={verificationRequired ? { returnTo: readReturnTo(location.state?.returnTo) } : undefined}
-          className="text-center text-xl font-bold text-[#0B1733] sm:text-2xl lg:text-3xl"
+          className="rounded-sm text-center text-base font-bold text-[#0B1733] sm:text-2xl lg:text-3xl"
         >
-          <span className="text-[#D60000]">NJIT</span>{' '}
+          <span className="text-njit">NJIT</span>{' '}
           Course Availability Checker
         </Link>
 
         <nav
           aria-label="Main navigation"
-          className="flex flex-wrap items-center justify-center gap-2 sm:gap-3"
+          className={`grid w-full items-center gap-1.5 sm:flex sm:w-auto sm:max-w-none sm:justify-center sm:gap-3 ${
+            !user ? 'max-w-sm grid-cols-2' : verificationRequired ? 'max-w-36 grid-cols-1' : 'max-w-sm grid-cols-3'
+          }`}
         >
           {!user ? (
             <>
               <Link
                 to="/login"
-                className={`${navButtonClass('/login')} w-[120px]`}
+                className={`${navButtonClass('/login')} sm:w-[120px]`}
                 aria-current={location.pathname === '/login' ? 'page' : undefined}
               >
                 Login
@@ -56,7 +57,7 @@ export default function Header() {
 
               <Link
                 to="/register"
-                className={`${navButtonClass('/register')} w-[120px]`}
+                className={`${navButtonClass('/register')} sm:w-[120px]`}
                 aria-current={location.pathname === '/register' ? 'page' : undefined}
               >
                 Register
@@ -71,7 +72,7 @@ export default function Header() {
                     className={navButtonClass('/dashboard')}
                     aria-current={location.pathname === '/dashboard' ? 'page' : undefined}
                   >
-                    <House size={20} />
+                    <House size={20} aria-hidden="true" className="hidden sm:block" />
                     Home
                   </Link>
 
@@ -80,25 +81,27 @@ export default function Header() {
                     className={navButtonClass('/account')}
                     aria-current={location.pathname === '/account' ? 'page' : undefined}
                   >
-                    <UserRound size={20} />
+                    <UserRound size={20} aria-hidden="true" className="hidden sm:block" />
                     Account
                   </Link>
                 </>
               )}
 
               <button
+                type="button"
                 onClick={handleLogout}
                 disabled={pending}
-                className="inline-flex items-center justify-center gap-2 rounded-md bg-[#D60000] px-4 py-2.5 font-medium text-white transition-colors hover:bg-red-700"
+                aria-busy={pending}
+                className={`${navButton} action-primary whitespace-nowrap sm:min-w-39`}
               >
-                <LogOut size={20} />
-                Logout
+                <LogOut size={20} aria-hidden="true" className="hidden sm:block" />
+                {pending ? 'Logging out…' : 'Logout'}
               </button>
-              {error && <p role="alert">{error}</p>}
             </>
           )}
         </nav>
       </div>
+      {error && <p role="alert" className="feedback feedback-error mx-3 mb-2 text-center">{error}</p>}
     </header>
   )
 }

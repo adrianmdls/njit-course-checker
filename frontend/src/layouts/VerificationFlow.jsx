@@ -84,7 +84,7 @@ export default function VerificationFlow() {
     return () => clearTimeout(timeout)
   }, [link])
 
-  if (incoming) return <p role="status" className="p-10">Opening verification link…</p>
+  if (incoming) return <div className="auth-layout"><p role="status" className="feedback">Opening verification link…</p></div>
   if (!inFlow) return <Outlet />
   const current = link?.id === flow ? link : null
   return <Outlet key={`${key}:${user?.id ?? ''}`} context={{

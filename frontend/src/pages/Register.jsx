@@ -45,9 +45,9 @@ export default function Register() {
   }
 
   return (
-    <div className="flex min-h-[calc(100vh-80px)] items-center justify-center px-4 py-10">
-      <div className="w-full max-w-[640px] rounded-xl bg-white px-9 py-9 shadow-sm">
-        <h1 className="mb-7 text-center text-4xl font-bold text-[#0B1733]">
+    <div className="auth-layout">
+      <div className="auth-card max-w-[545px]">
+        <h1 className="mb-5 text-center text-3xl font-bold sm:mb-7 sm:text-4xl">
           Register
         </h1>
 
@@ -66,12 +66,12 @@ export default function Register() {
               value={username}
               onChange={(event) => setUsername(event.target.value)}
               required
-              className="w-full rounded-md border border-slate-300 px-4 py-3 outline-none focus:border-red-600 focus:ring-2 focus:ring-red-100"
+              className="field"
             />
-            <p id="register-username-help" className="mt-1 text-xs text-slate-500">
+            <p id="register-username-help" className="mt-1 text-xs text-slate-600">
               3–50 characters; letters, numbers, and underscores only.
             </p>
-            {fieldErrors.username && <p id="register-username-error" role="alert" className="mt-1 text-sm text-red-600">{fieldErrors.username}</p>}
+            {fieldErrors.username && <p id="register-username-error" role="alert" className="mt-1 field-error">{fieldErrors.username}</p>}
           </div>
 
           <div>
@@ -88,9 +88,9 @@ export default function Register() {
               value={email}
               onChange={(event) => setEmail(event.target.value)}
               required
-              className="w-full rounded-md border border-slate-300 px-4 py-3 outline-none focus:border-red-600 focus:ring-2 focus:ring-red-100"
+              className="field"
             />
-            {fieldErrors.email && <p id="register-email-error" role="alert" className="mt-1 text-sm text-red-600">{fieldErrors.email}</p>}
+            {fieldErrors.email && <p id="register-email-error" role="alert" className="mt-1 field-error">{fieldErrors.email}</p>}
           </div>
 
           <div>
@@ -108,21 +108,21 @@ export default function Register() {
                 value={password}
                 onChange={(event) => setPassword(event.target.value)}
                 required
-                className="w-full rounded-md border border-slate-300 px-4 py-3 pr-12 outline-none focus:border-red-600 focus:ring-2 focus:ring-red-100"
+                className="field pr-14"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
                 aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="absolute inset-y-0 right-4 flex cursor-pointer items-center text-slate-400 hover:text-slate-600"
+                className="action action-icon absolute inset-y-0.5 right-0.5 py-0"
               >
-                {showPassword ? <EyeOff size={22} /> : <Eye size={22} />}
+                {showPassword ? <EyeOff size={22} aria-hidden="true" /> : <Eye size={22} aria-hidden="true" />}
               </button>
             </div>
-            <p id="register-password-help" className="mt-1 text-xs text-slate-500">
+            <p id="register-password-help" className="mt-1 text-xs text-slate-600">
               15–128 characters.
             </p>
-            {fieldErrors.password && <p id="register-password-error" role="alert" className="mt-1 text-sm text-red-600">{fieldErrors.password}</p>}
+            {fieldErrors.password && <p id="register-password-error" role="alert" className="mt-1 field-error">{fieldErrors.password}</p>}
           </div>
 
           <div>
@@ -140,36 +140,37 @@ export default function Register() {
                 value={confirmPassword}
                 onChange={(event) => setConfirmPassword(event.target.value)}
                 required
-                className="w-full rounded-md border border-slate-300 px-4 py-3 pr-12 outline-none focus:border-red-600 focus:ring-2 focus:ring-red-100"
+                className="field pr-14"
               />
               <button
                 type="button"
                 onClick={() => setShowConfirmPassword(!showConfirmPassword)}
                 aria-label={showConfirmPassword ? 'Hide password' : 'Show password'}
-                className="absolute inset-y-0 right-4 flex cursor-pointer items-center text-slate-400 hover:text-slate-600"
+                className="action action-icon absolute inset-y-0.5 right-0.5 py-0"
               >
-                {showConfirmPassword ? <EyeOff size={22} /> : <Eye size={22} />}
+                {showConfirmPassword ? <EyeOff size={22} aria-hidden="true" /> : <Eye size={22} aria-hidden="true" />}
               </button>
             </div>
-            {fieldErrors.confirmPassword && <p id="register-confirm-error" role="alert" className="mt-1 text-sm text-red-600">{fieldErrors.confirmPassword}</p>}
+            {fieldErrors.confirmPassword && <p id="register-confirm-error" role="alert" className="mt-1 field-error">{fieldErrors.confirmPassword}</p>}
           </div>
 
           {error && (
-            <p role="alert" className="text-sm text-red-600">
+            <p role="alert" className="feedback feedback-error">
               {error}
             </p>
           )}
 
           <button
             disabled={pending}
+            aria-busy={pending}
             type="submit"
-            className="w-full cursor-pointer rounded-md bg-[#D60000] px-4 py-3 font-semibold text-white transition-colors hover:bg-red-700"
+            className="action action-primary w-full"
           >
-            Register
+            {pending ? 'Creating account…' : 'Register'}
           </button>
           <p className="text-center text-sm text-slate-600">
             Already have an account?{' '}
-            <Link to="/login" className="font-semibold text-[#0B1733] transition-colors hover:text-red-700 hover:underline">
+            <Link to="/login" className="action action-inline">
               Log in
             </Link>
           </p>

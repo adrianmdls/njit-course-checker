@@ -41,7 +41,7 @@ export default function CourseAvailabilityInfo() {
         if (pinned.current && panel.current.matches(':popover-open')) { panel.current.hidePopover(); pinned.current = false }
         else { show(); pinned.current = true }
       }}
-      className="flex size-8 cursor-pointer items-center justify-center rounded-md text-slate-500 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700">
+      className="action action-icon size-11 py-0">
       <Info size={16} aria-hidden="true" />
     </button>
     <div ref={panel} id={id} popover="auto" role="region" aria-label="About Course Availability"

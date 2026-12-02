@@ -26,7 +26,7 @@ test('delivery delays show guidance while preserving resend and clear when the w
   })
   const host = await harness.mount(requiredPage, 'default')
   assert.equal(resendButton(host).disabled, false)
-  assert.match(host.find(node => node.props.role === 'status').props.children.join(''), /delivery is delayed/)
+  assert.match(host.find(node => node.props.role === 'status').props.children.join(''), /Delivery may be delayed\. If your link expires, request a new verification email\./)
   await checkDelivery()
   host.render()
   assert.throws(() => host.find(node => node.props.role === 'status'), /Element not found/)

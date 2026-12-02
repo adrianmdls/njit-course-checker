@@ -224,16 +224,19 @@ export function useAuth() { return useContext(AuthContext) }
 
 export function SessionHome() {
   const { user, loading } = useAuth()
-  if (loading) return <p role="status" className="p-10">Checking session…</p>
+  if (loading) return <div className="auth-layout"><p role="status" className="feedback">Checking session…</p></div>
   return <Navigate to={authDestination(user)} replace />
 }
 
 export function RequireAuth({ verificationPage = false }) {
   const { user, loading, error, refresh } = useAuth()
   const { pathname, search, hash, state } = useLocation()
-  if (loading) return <p role="status" className="p-10">Checking session…</p>
+  if (loading) return <div className="auth-layout"><p role="status" className="feedback">Checking session…</p></div>
   if (error || (user && !hasSessionUser(user))) {
-    return <div className="p-10"><p role="alert">{error || sessionError}</p><button onClick={() => refresh()}>Retry</button></div>
+    return <div className="auth-layout gap-3">
+      <p role="alert" className="feedback feedback-error">{error || sessionError}</p>
+      <button type="button" className="action action-secondary" onClick={() => refresh()}>Retry</button>
+    </div>
   }
   const returnTo = verificationPage ? readReturnTo(state?.returnTo) : readReturnTo(pathname + search + hash)
   if (!user) return <Navigate to="/login" replace state={{ returnTo }} />

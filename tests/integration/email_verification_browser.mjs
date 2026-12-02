@@ -535,7 +535,7 @@ try {
 
   const before = await evaluate('window.verificationPosts')
   await evaluate("window.holdVerification = true; button('Verify email').click()")
-  await waitPage("button('Verify email').disabled", 'pending confirmation')
+  await waitPage("button('Verifying…')?.disabled && button('Verifying…').getAttribute('aria-busy') === 'true'", 'pending confirmation')
   await evaluate("document.querySelector('main form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))")
   assert.equal(await evaluate('window.verificationPosts'), before + 1)
   await evaluate('window.releaseVerification(); window.holdVerification = false')
@@ -677,7 +677,7 @@ try {
   await evaluate(`fill('register-username', 'readiness_fixture'); fill('register-email', 'readiness@example.invalid');
     fill('register-password', ${JSON.stringify(password)}); fill('register-confirm', ${JSON.stringify(password)});
     document.querySelector('button[type=submit]').click()`)
-  await waitPage(`location.pathname === '/login' && ${text('[role=status]', 'Your verification email was queued. Delivery is delayed.')}`,
+  await waitPage(`location.pathname === '/login' && ${text('[role=status]', 'Your verification email was queued. Delivery may be delayed. If your link expires, log in to request a new verification email.')}`,
     'Login warning during the SMTP outage')
   assert.deepEqual(await evaluate('window.registration'), {
     status: 201,

@@ -3,14 +3,14 @@ import { Link, Navigate, useNavigate, useOutletContext } from 'react-router'
 import { authRequest, useAuth } from '../auth'
 import { authDestination, verificationRequiredPath } from '../authNavigation'
 
-const primaryButton = 'cursor-pointer rounded-md bg-[#D60000] px-4 py-3 font-semibold text-white transition-colors hover:bg-red-700 disabled:cursor-not-allowed disabled:opacity-60'
-const textButton = 'font-semibold text-[#0B1733] hover:text-red-700 hover:underline'
+const primaryButton = 'action action-primary'
+const textButton = 'action action-inline justify-start text-left'
 
 export default function VerifyEmail() {
   const { link, clearLink, linkProblem, returnTo } = useOutletContext()
   const { user, loading, error: sessionError, refresh, logout, verificationChanged } = useAuth()
   const navigate = useNavigate()
-  const [pending, setPending] = useState(false)
+  const [pending, setPending] = useState('')
   const [completed, setCompleted] = useState(false)
   const [rejected, setRejected] = useState(false)
   const [error, setError] = useState('')
@@ -29,7 +29,7 @@ export default function VerifyEmail() {
       return
     }
     inFlight.current = true
-    setPending(true)
+    setPending('verify')
     setError('')
     try {
       await authRequest('verify-email', { token }, user.id)
@@ -45,7 +45,7 @@ export default function VerifyEmail() {
     } finally {
       if (inFlight.current) {
         inFlight.current = false
-        setPending(false)
+        setPending('')
       }
     }
   }
@@ -53,7 +53,7 @@ export default function VerifyEmail() {
   async function handleSwitch() {
     if (inFlight.current) return
     inFlight.current = true
-    setPending(true)
+    setPending('switch')
     setError('')
     try {
       await logout()
@@ -63,7 +63,7 @@ export default function VerifyEmail() {
     } finally {
       if (inFlight.current) {
         inFlight.current = false
-        setPending(false)
+        setPending('')
       }
     }
   }
@@ -76,8 +76,8 @@ export default function VerifyEmail() {
   }
 
   const switchButton = user && (
-    <button type="button" disabled={pending} onClick={handleSwitch} className={`${textButton} disabled:opacity-60`}>
-      Use a different account
+    <button type="button" disabled={Boolean(pending)} aria-busy={pending === 'switch'} onClick={handleSwitch} className={textButton}>
+      {pending === 'switch' ? 'Signing out…' : 'Use a different account'}
     </button>
   )
   const recoveryLink = (
@@ -91,21 +91,21 @@ export default function VerifyEmail() {
     : 'This verification link is missing its token. Open the full link from your latest email.'
 
   return (
-    <div className="flex min-h-[calc(100vh-80px)] items-center justify-center px-4 py-10">
-      <section className="w-full max-w-[545px] space-y-5 rounded-xl bg-white p-6 shadow-sm sm:p-9">
+    <div className="auth-layout">
+      <section className="auth-card max-w-[545px] space-y-5">
         <h1 className="text-3xl font-bold">Verify your email</h1>
         {loading || (completed && pending && !sessionError) ? (
-          <p role="status">Checking session…</p>
+          <p role="status" className="feedback">Checking session…</p>
         ) : sessionError ? (
           <>
-            <p role="alert">{sessionError}</p>
-            <button type="button" onClick={() => refresh()} className={textButton}>Retry</button>
+            <p role="alert" className="feedback feedback-error">{sessionError}</p>
+            <button type="button" onClick={() => refresh()} className="action action-secondary">Retry</button>
           </>
         ) : accountVerified ? (
           <>
-            <p role="status">Your email is already verified.</p>
+            <p role="status" className="feedback feedback-success">Your email is already verified.</p>
             {token && <p>If the link was sent to another account, switch accounts to use it.</p>}
-            <div className="flex flex-wrap items-center gap-4">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               <Link to="/dashboard" className={primaryButton}>Continue to dashboard</Link>
               {continuePath !== '/dashboard' && <Link to={continuePath} className={textButton}>Continue to requested page</Link>}
               {switchButton}
@@ -113,22 +113,24 @@ export default function VerifyEmail() {
           </>
         ) : completed ? (
           <>
-            <p role="status">Email verified. Refresh your session to continue.</p>
-            <button type="button" onClick={() => refresh()} className={textButton}>Refresh session</button>
+            <p role="status" className="feedback feedback-success">Email verified. Refresh your session to continue.</p>
+            <button type="button" onClick={() => refresh()} className="action action-secondary">Refresh session</button>
           </>
         ) : !token || rejected ? (
           <>
-            <p role="alert">{linkError}</p>
-            <div className="flex flex-wrap items-center gap-4">
+            <p role="alert" className="feedback feedback-error">{linkError}</p>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
               {recoveryLink}
               {switchButton}
             </div>
           </>
         ) : (
           <form onSubmit={handleVerify} className="space-y-4">
-            <p className="break-words">Signed in as <strong>{user.email}</strong>. Use the account that received the verification email.</p>
-            <div className="flex flex-wrap items-center gap-4">
-              <button type="submit" disabled={pending} className={primaryButton}>Verify email</button>
+            <p className="wrap-anywhere">Signed in as <strong>{user.email}</strong>. Use the account that received the verification email.</p>
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+              <button type="submit" disabled={Boolean(pending)} aria-busy={pending === 'verify'} className={`${primaryButton} min-w-34`}>
+                {pending === 'verify' ? 'Verifying…' : 'Verify email'}
+              </button>
               {switchButton}
             </div>
             <Link to={continuePath} state={{ returnTo }} className={textButton}>
@@ -136,7 +138,7 @@ export default function VerifyEmail() {
             </Link>
           </form>
         )}
-        {error && <p role="alert" className="text-red-600">{error}</p>}
+        {error && <p role="alert" className="feedback feedback-error">{error}</p>}
       </section>
     </div>
   )

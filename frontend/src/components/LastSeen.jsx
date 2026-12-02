@@ -2,7 +2,7 @@ import { Fragment, useEffect, useId, useRef, useState } from 'react'
 import { observationTime } from '../utils/courseFormatting'
 import { positionFloating } from '../utils/positionFloating'
 
-const badgeClass = 'inline-flex min-h-8 w-[124px] shrink-0 items-center justify-center rounded-md bg-slate-100 px-3 py-1.5 text-center text-sm leading-5 font-medium whitespace-normal text-slate-600'
+const badgeClass = 'badge w-[124px] whitespace-normal font-medium'
 
 export default function LastSeen({ timestamp }) {
   const observation = observationTime(timestamp)
@@ -34,12 +34,20 @@ export default function LastSeen({ timestamp }) {
 
   return <div className="mx-auto min-w-32 max-w-60 text-center text-sm text-slate-600">
     {observation.dateTime ? <Fragment>
-      <time ref={trigger} dateTime={observation.dateTime} tabIndex={0}
-        aria-label={`${observation.label}; ${observation.exact}`} aria-controls={id}
-        onPointerEnter={event => { if (event.pointerType === 'mouse') show() }} onPointerLeave={leave}
+      <time ref={trigger} dateTime={observation.dateTime} tabIndex={0} role="button"
+        aria-label={`${observation.label}; ${observation.exact}`} aria-controls={id} aria-expanded={open}
+        onPointerEnter={event => { if (event.pointerType === 'mouse') show() }}
+        onPointerLeave={event => { if (event.pointerType === 'mouse') leave() }}
+        onClick={show}
+        onKeyDown={event => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            show()
+          }
+        }}
         onFocus={() => { focused.current = true; show() }}
         onBlur={() => { focused.current = false; leave() }}
-        className={`${badgeClass} focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-red-700`}>
+        className={`${badgeClass} min-h-11 cursor-pointer hover:bg-slate-200`}>
         <span className="min-w-0 break-words">{observation.label}</span>
       </time>
       <span ref={panel} id={id} role="tooltip" aria-hidden="true" popover="auto"
