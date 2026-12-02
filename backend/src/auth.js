@@ -12,6 +12,13 @@ const withTransaction = require('./db-transaction');
 class RegistrationConflict extends Error {}
 
 const mailboxError = 'Enter a single email address like name@example.com. Use up to 254 characters, with no more than 64 before the @.';
+const currentPasswordRequired = 'Enter your current password (up to 128 characters).';
+
+function validPassword(password, minimum = 15) {
+  if (typeof password !== 'string') return false;
+  const length = [...password].length;
+  return length >= minimum && length <= 128;
+}
 
 function fieldError(res, status, fields) {
   return res.status(status).json({ error: 'Check the highlighted fields', fields });
@@ -37,11 +44,21 @@ module.exports = async function createAuth(pool, { emailDeliveryReady = async ()
   if (!process.env.SESSION_SECRET || Buffer.byteLength(process.env.SESSION_SECRET) < 32) {
     throw new Error('SESSION_SECRET must contain at least 32 random bytes');
   }
+  const sessionSecret = process.env.SESSION_SECRET;
+  const credentialKey = crypto.createHmac('sha256', sessionSecret).update('njit:session-credentials:v1').digest();
   const verificationKey = readVerificationKey();
   // The migration must be applied explicitly; do not create schema on startup.
   await pool.query('SELECT session_id, expires, data FROM sessions LIMIT 0');
+  const sessionConnection = { async query(sql, params) {
+    try { return await pool.query(sql, params); }
+    catch (error) {
+      // The store can log query errors in debug mode. SQL may contain serialized session data.
+      const message = error.message === 'Queue limit reached.' ? error.message : 'Session store query failed.';
+      throw Object.assign(new Error(message), { code: error.code });
+    }
+  } };
   const store = new MySQLStore({ createDatabaseTable: false, endConnectionOnClose: false, clearExpired: false,
-    expiration: 30 * 60 * 1000, checkExpirationInterval: 15 * 60 * 1000 }, pool);
+    expiration: 30 * 60 * 1000, checkExpirationInterval: 15 * 60 * 1000 }, sessionConnection);
   await store.onReady();
   // Catch cleanup errors so a database outage cannot cause an unhandled rejection.
   const cleanup = setInterval(() => {
@@ -66,15 +83,18 @@ module.exports = async function createAuth(pool, { emailDeliveryReady = async ()
     next();
   }
   router.use(requireMutation);
-  const limiter = (limit, windowMs) => rateLimit({ windowMs, limit, standardHeaders: 'draft-8',
-    legacyHeaders: false, message: { error: 'Too many attempts; try again later' } });
+  const limiter = (limit, windowMs, options) => rateLimit({ windowMs, limit, standardHeaders: 'draft-8',
+    legacyHeaders: false, message: { error: 'Too many attempts; try again later' }, ...options });
   // Run before session access and expensive password hashing.
   router.use('/login', limiter(10, 15 * 60 * 1000));
   router.use('/register', limiter(5, 60 * 60 * 1000));
   const verificationMailLimit = limiter(10, 60 * 1000);
   router.post(['/resend-verification', '/change-email'], verificationMailLimit);
+  const accountWindow = 15 * 60 * 1000;
+  router.post(['/change-password', '/delete-account'], limiter(20, accountWindow));
+  const accountLimit = limiter(5, accountWindow, { keyGenerator: req => String(req.user.id) });
   router.use(express.json({ limit: '8kb' }));
-  const sessionOptions = { name: cookieName, secret: process.env.SESSION_SECRET, store,
+  const sessionOptions = { name: cookieName, secret: sessionSecret, store,
     resave: false, saveUninitialized: false, rolling: true, cookie };
   const sessionMiddleware = session(sessionOptions);
   const restoreSession = session({ ...sessionOptions, rolling: false });
@@ -85,10 +105,10 @@ module.exports = async function createAuth(pool, { emailDeliveryReady = async ()
     (res.locals.restoringSession ? restoreSession : sessionMiddleware)(req, res, next);
   });
   const fields = 'id, username, email, email_verified, created_at';
-  const safeUser = user => ({
-    ...user,
-    email_verified: Boolean(user.email_verified),
-    email_verification_required: Boolean(verificationKey && !user.email_verified),
+  const safeUser = ({ id, username, email, email_verified, created_at }) => ({
+    id, username, email, created_at,
+    email_verified: Boolean(email_verified),
+    email_verification_required: Boolean(verificationKey && !email_verified),
   });
   async function sessionUser(user) {
     return user.email_verification_required
@@ -103,20 +123,40 @@ module.exports = async function createAuth(pool, { emailDeliveryReady = async ()
   const changeSession = (req, method) => new Promise((resolve, reject) => {
     req.session[method](error => error ? reject(error) : resolve());
   });
+  const bindCredential = (userId, hash) => crypto.createHmac('sha256', credentialKey)
+    .update(`${userId}\0${hash}`).digest('hex');
+  function clearSessionCookie(res) {
+    res.clearCookie(cookieName, { httpOnly: true, sameSite: 'lax', secure: production, path: '/' });
+  }
+  async function startSession(req, userId, hash, authenticatedAt) {
+    await changeSession(req, 'regenerate');
+    req.session.userId = userId;
+    req.session.authenticatedAt = authenticatedAt;
+    req.session.credentialBinding = bindCredential(userId, hash);
+    await changeSession(req, 'save');
+  }
+  async function discardRevokedSession(req) {
+    try { await changeSession(req, 'destroy'); }
+    catch (error) { console.error('Session cleanup failed:', error.code || 'UNKNOWN'); }
+  }
   async function requireSession(req, res, next) {
     if (!req.session.userId) return res.status(401).json({ error: 'Authentication required' });
     if (Date.now() - req.session.authenticatedAt >= 8 * 60 * 60 * 1000) {
       await changeSession(req, 'destroy');
       // Even an expired restoration can finish after a successful new login.
-      if (!res.locals.restoringSession) res.clearCookie(cookieName, { ...cookie, maxAge: undefined });
+      if (!res.locals.restoringSession) clearSessionCookie(res);
       return res.status(401).json({ error: 'Session expired' });
     }
-    const [users] = await pool.execute(`SELECT ${fields} FROM Users WHERE id = ?`, [req.session.userId]);
-    if (!users.length) {
-      await changeSession(req, 'destroy');
+    const [[user]] = await pool.execute(`SELECT ${fields}, password_hash FROM Users WHERE id = ?`, [req.session.userId]);
+    const binding = req.session.credentialBinding;
+    if (!user || typeof binding !== 'string' || !/^[a-f0-9]{64}$/.test(binding) ||
+        !crypto.timingSafeEqual(Buffer.from(binding, 'hex'), Buffer.from(bindCredential(user.id, user.password_hash), 'hex'))) {
+      // A late response for a revoked session must leave a newer cookie intact.
+      await discardRevokedSession(req);
       return res.status(401).json({ error: 'Authentication required' });
     }
-    req.user = safeUser(users[0]);
+    req.user = safeUser(user);
+    req.passwordHash = user.password_hash;
     next();
   }
   function requireAccount(req, res, next) {
@@ -142,7 +182,7 @@ module.exports = async function createAuth(pool, { emailDeliveryReady = async ()
       errors.username = 'Use 3–50 letters, digits, or underscores.';
     }
     if (!address) errors.email = mailboxError;
-    if (typeof password !== 'string' || [...password].length < 15 || [...password].length > 128) {
+    if (!validPassword(password)) {
       errors.password = 'Use 15–128 characters.';
     }
     if (Object.keys(errors).length) return fieldError(res, 400, errors);
@@ -206,8 +246,7 @@ module.exports = async function createAuth(pool, { emailDeliveryReady = async ()
   });
   router.post('/login', async (req, res) => {
     const { identifier, password } = req.body || {};
-    if (typeof identifier !== 'string' || !identifier.trim() || identifier.length > 255 ||
-        typeof password !== 'string' || !password || [...password].length > 128) {
+    if (typeof identifier !== 'string' || !identifier.trim() || identifier.length > 255 || !validPassword(password, 1)) {
       return res.status(400).json({ error: 'Provide a username/email and password' });
     }
     const column = identifier.includes('@') ? 'email' : 'username';
@@ -215,17 +254,69 @@ module.exports = async function createAuth(pool, { emailDeliveryReady = async ()
     const user = users[0];
     const valid = await argon2.verify(user?.password_hash || dummyHash, password);
     if (!user || !valid) return res.status(401).json({ error: 'Invalid username/email or password' });
-    delete user.password_hash;
     const authenticatedUser = await sessionUser(safeUser(user));
-    await changeSession(req, 'regenerate');
-    req.session.userId = user.id;
-    req.session.authenticatedAt = Date.now();
-    await changeSession(req, 'save');
+    await startSession(req, user.id, user.password_hash, Date.now());
     res.json({ user: authenticatedUser });
   });
   router.post('/logout', requireSession, requireAccount, async (req, res) => {
     await changeSession(req, 'destroy');
-    res.clearCookie(cookieName, { httpOnly: true, sameSite: 'lax', secure: production, path: '/' });
+    clearSessionCookie(res);
+    res.sendStatus(204);
+  });
+
+  async function verifyCurrentPassword(req, res, password) {
+    if (await argon2.verify(req.passwordHash, password)) return true;
+    fieldError(res, 400, { currentPassword: 'Current password is incorrect.' });
+    return false;
+  }
+  async function writeWithCurrentCredential(req, res, work) {
+    const applied = await withTransaction(pool, async connection => {
+      const [[user]] = await connection.execute('SELECT password_hash FROM Users WHERE id = ? FOR UPDATE', [req.user.id]);
+      if (user?.password_hash !== req.passwordHash) return false;
+      await work(connection);
+      return true;
+    });
+    if (!applied) {
+      await discardRevokedSession(req);
+      res.status(401).json({ error: 'Authentication required' });
+    }
+    return applied;
+  }
+  router.post('/change-password', requireAuth, requireAccount, accountLimit, async (req, res) => {
+    const { currentPassword, newPassword, confirmNewPassword } = req.body || {};
+    const errors = {};
+    if (!validPassword(currentPassword, 1)) errors.currentPassword = currentPasswordRequired;
+    if (!validPassword(newPassword)) errors.newPassword = 'Use 15–128 characters.';
+    if (typeof confirmNewPassword !== 'string' || !confirmNewPassword || confirmNewPassword !== newPassword) {
+      errors.confirmNewPassword = 'Passwords do not match.';
+    }
+    if (Object.keys(errors).length) return fieldError(res, 400, errors);
+    if (!await verifyCurrentPassword(req, res, currentPassword)) return;
+    if (Buffer.from(currentPassword).equals(Buffer.from(newPassword))) {
+      return fieldError(res, 400, { newPassword: 'Choose a password different from your current password.' });
+    }
+
+    const hash = await argon2.hash(newPassword, hashOptions);
+    const { authenticatedAt } = req.session;
+    if (!await writeWithCurrentCredential(req, res, connection =>
+      connection.execute('UPDATE Users SET password_hash = ? WHERE id = ?', [hash, req.user.id]))) return;
+    try {
+      await startSession(req, req.user.id, hash, authenticatedAt);
+    } catch {
+      await discardRevokedSession(req);
+      clearSessionCookie(res);
+      return res.json({ session: 'reauthenticate' });
+    }
+    res.json({ session: 'rotated' });
+  });
+  router.post('/delete-account', requireAuth, requireAccount, accountLimit, async (req, res) => {
+    const { currentPassword } = req.body || {};
+    if (!validPassword(currentPassword, 1)) return fieldError(res, 400, { currentPassword: currentPasswordRequired });
+    if (!await verifyCurrentPassword(req, res, currentPassword)) return;
+    if (!await writeWithCurrentCredential(req, res, connection =>
+      connection.execute('DELETE FROM Users WHERE id = ?', [req.user.id]))) return;
+    await discardRevokedSession(req);
+    clearSessionCookie(res);
     res.sendStatus(204);
   });
   router.get('/me', requireSession, async (req, res) => res.json({ user: await sessionUser(req.user) }));

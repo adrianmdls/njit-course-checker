@@ -16,6 +16,8 @@ const tokenWrites = [
 ];
 const appWrites = [
   "INSERT INTO Users (username, email, password_hash) VALUES ('', '', '')",
+  "UPDATE Users SET password_hash='' WHERE id=0",
+  'DELETE FROM Users WHERE id=0',
   "INSERT INTO sessions (session_id, expires, data) VALUES ('', 0, NULL)",
   "UPDATE sessions SET expires=0, data=NULL WHERE session_id=''",
   'DELETE FROM sessions WHERE expires=0',
@@ -51,7 +53,7 @@ const workerWrites = [
   'DELETE FROM EmailVerificationTokens WHERE user_id=0',
 ];
 const migrationConstraints = {
-  Watchlists: { checks: ['chk_watchlist_notifications'] },
+  Watchlists: { checks: ['chk_watchlist_notifications'], foreignKey: 'fk_watchlist_user' },
   EmailVerificationTokens: {
     checks: ['chk_email_verification_expiry'],
     foreignKey: 'fk_email_verification_user',
@@ -117,7 +119,7 @@ async function validateMigrationConstraints(execute, foldTableNames) {
         .exec(constraints.get(foreignKey) ?? '');
       const parent = match?.[1];
       if (foldTableNames ? parent?.toLowerCase() !== 'users' : parent !== 'Users') {
-        throw new DatabaseReadinessError(`Missing or incompatible database foreign key ${foreignKey} on ${table}. Check email migration 06.`);
+        throw new DatabaseReadinessError(`Missing or incompatible database foreign key ${foreignKey} on ${table}. Check the installed schema and migrations.`);
       }
     }
   }

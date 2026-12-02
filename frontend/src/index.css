@@ -41,6 +41,10 @@
     @apply cursor-progress;
   }
 
+  .account-settings .action:focus-visible {
+    transition-property: color, background-color;
+  }
+
   .field {
     @apply min-h-12 w-full min-w-0 rounded-md border border-slate-500 bg-white px-3 py-2 text-base text-slate-900;
     @apply placeholder:text-slate-500 disabled:cursor-not-allowed disabled:border-slate-400 disabled:bg-slate-100 disabled:text-slate-600;
@@ -94,5 +98,13 @@
 @layer base {
   :where(a, button, input, select, summary, [tabindex]):focus-visible {
     @apply outline-2 outline-offset-2 outline-red-700;
+  }
+
+  .account-settings :where(button, input, textarea, dialog):focus-visible {
+    @apply outline-2 outline-solid outline-offset-2 outline-njit;
+  }
+
+  .account-settings dialog:focus-visible {
+    @apply outline-offset-[-2px];
   }
 }

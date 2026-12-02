@@ -13,6 +13,76 @@ test('post-authentication destinations stay on registered application pages', ()
 
 const user = { id: 1, username: 'watcher', email_verification_required: false }
 
+test('password rotation coordinates the cookie change and keeps the current account mounted', async () => {
+  const window = new EventTarget()
+  const rolling = deferred()
+  const requests = []
+  const locks = []
+  window.navigator = { locks: { request(key, options, run) { locks.push(options.mode); return run() } } }
+  const harness = await componentHarness(async (url, options) => {
+    requests.push(url)
+    if (url.endsWith('/change-password')) {
+      assert.equal(options.headers['X-Expected-User-Id'], String(user.id))
+      assert.equal(options.headers['X-Requested-With'], 'NJIT-Course-Checker')
+      return rolling.promise
+    }
+    return reply(200, { user })
+  }, undefined, { window })
+  const host = await harness.mount('../src/auth.jsx', 'AuthProvider')
+  await host.flush()
+  const operation = host.tree.props.value.changePassword({ currentPassword: 'fixture original',
+    newPassword: 'fixture replacement', confirmNewPassword: 'fixture replacement' })
+  window.dispatchEvent(new Event('focus'))
+  assert.deepEqual(requests, ['/api/auth/me', '/api/auth/change-password'])
+  rolling.resolve(reply(200, { session: 'rotated' }))
+  assert.equal((await operation).session, 'rotated')
+  await host.flush()
+  assert.equal(host.tree.props.value.user, user)
+  assert.equal(host.tree.props.value.loading, false)
+  assert.deepEqual(locks, ['exclusive'])
+  host.unmount()
+})
+
+test('a wrong deletion password preserves authentication and successful deletion clears it', async () => {
+  const storageWrites = []
+  const window = Object.assign(new EventTarget(), { localStorage: { setItem: (...args) => storageWrites.push(args) } })
+  const harness = await componentHarness(async (url, options) => {
+    if (url.endsWith('/me')) return reply(200, { user })
+    assert.equal(url, '/api/auth/delete-account')
+    assert.equal(options.headers['X-Expected-User-Id'], String(user.id))
+    if (JSON.parse(options.body).currentPassword === 'wrong') return reply(400, { fields: { currentPassword: 'Incorrect' } })
+    return reply(204)
+  }, undefined, { window })
+  const host = await harness.mount('../src/auth.jsx', 'AuthProvider')
+  await host.flush()
+  await assert.rejects(host.tree.props.value.deleteAccount('wrong'), error => error.fields.currentPassword === 'Incorrect')
+  await host.flush()
+  assert.equal(host.tree.props.value.user, user)
+  assert.equal(storageWrites.length, 0)
+  await host.tree.props.value.deleteAccount('fixture password')
+  await host.flush()
+  assert.equal(host.tree.props.value.user, null)
+  assert.equal(storageWrites.length, 1)
+  host.unmount()
+})
+
+test('a stale-account deletion rejects after refreshing the actual signed-in account', async () => {
+  const next = { ...user, id: 2 }
+  let current = user
+  const harness = await componentHarness(async (url, options) => {
+    if (url.endsWith('/me')) return reply(200, { user: current })
+    assert.equal(options.headers['X-Expected-User-Id'], '1')
+    current = next
+    return reply(409, { code: 'ACCOUNT_CHANGED' })
+  })
+  const host = await harness.mount('../src/auth.jsx', 'AuthProvider')
+  await host.flush()
+  await assert.rejects(host.tree.props.value.deleteAccount('fixture password'), { code: 'ACCOUNT_CHANGED' })
+  await host.flush()
+  assert.equal(host.tree.props.value.user, next)
+  host.unmount()
+})
+
 test('tabs re-read the shared session after login, account change, verification and logout', async () => {
   const windows = [new EventTarget(), new EventTarget()]
   let session = null

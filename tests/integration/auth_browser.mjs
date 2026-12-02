@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
+import { writeFile } from 'node:fs/promises'
 import { basename, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
@@ -121,8 +122,8 @@ try {
     }
     window.button = text => [...document.querySelectorAll('button')].find(node => node.textContent.trim() === text)
   ` })
-  const evaluate = async expression => {
-    const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true })
+  const evaluate = async (expression, userGesture = false) => {
+    const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture })
     if (result.exceptionDetails) throw new Error(`Chrome evaluation failed: ${result.exceptionDetails.text}`)
     return result.result.value
   }
@@ -278,6 +279,203 @@ try {
   assert.equal((await auth('me')).status, 401)
   assert.deepEqual(sessions(), [])
   console.log('PASS: absolute expiry redirected the browser and destroyed the expired session')
+
+  assert.equal((await auth('login', { identifier: username, password })).status, 200)
+  await navigate('/account')
+  await onPage('/account', '#account-email')
+  const screenshots = process.env.ACCOUNT_SETTINGS_SCREENSHOTS
+  async function press(key, code, virtualKey, modifiers = 0) {
+    for (const type of ['keyDown', 'keyUp']) {
+      await send('Input.dispatchKeyEvent', { type, key, code, windowsVirtualKeyCode: virtualKey, modifiers })
+    }
+  }
+  async function capture(name, fullPage = false) {
+    if (!screenshots) return
+    const options = { format: 'png' }
+    if (fullPage) {
+      const { cssContentSize: { width, height } } = await send('Page.getLayoutMetrics')
+      options.captureBeyondViewport = true
+      options.clip = { x: 0, y: 0, width, height, scale: 1 }
+    }
+    const { data } = await send('Page.captureScreenshot', options)
+    await writeFile(join(screenshots, name), Buffer.from(data, 'base64'))
+  }
+  for (const [width, height] of [[1440, 1024], [768, 980], [390, 844], [320, 700]]) {
+    await send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: width < 768 })
+    await evaluate(`document.activeElement.blur(); scrollTo(0,0)`)
+    const layout = await evaluate(`(() => {
+      const rect = id => document.getElementById(id).getBoundingClientRect();
+      const cards = [...document.querySelectorAll('main section')].map(node => node.getBoundingClientRect());
+      const ids = ['account-username', 'account-email', 'account-currentPassword', 'account-newPassword', 'account-confirmNewPassword'];
+      const last = cards.at(-1);
+      const deleteButton = document.querySelector('section[aria-labelledby=account-danger-heading] button');
+      const close = (left, right) => Math.abs(left - right) < 2;
+      return {
+        width: innerWidth,
+        overflow: document.documentElement.scrollWidth > innerWidth,
+        sameCards: cards.length === 3 && cards.every(card => close(card.left, last.left) && close(card.width, last.width)),
+        sameFields: ids.every(id => close(rect(id).left, rect(ids[0]).left) && close(rect(id).right, rect(ids[0]).right)),
+        stacked: ids.every(id => rect(id).top >= document.querySelector('label[for=' + id + ']').getBoundingClientRect().bottom),
+        readableProfile: [...document.querySelectorAll('main textarea')].every(field => field.scrollHeight <= field.clientHeight),
+        rightAligned: close(deleteButton.getBoundingClientRect().right, rect(ids[0]).right) && close(button('Change Password').getBoundingClientRect().right, rect(ids[0]).right),
+      };
+    })()`)
+    assert.deepEqual(layout, { width, overflow: false, sameCards: true, sameFields: true, stacked: width < 768, readableProfile: true, rightAligned: true })
+    await capture(`account-settings-${width}.png`, true)
+    await evaluate(`button('Delete Account').click()`)
+    const dialogLayout = await evaluate(`(() => {
+      const dialog = document.querySelector('dialog');
+      const bounds = dialog.getBoundingClientRect();
+      const focus = getComputedStyle(document.activeElement);
+      return { modal: dialog.matches(':modal'), inBounds: bounds.width > 0 && bounds.left >= 0 && bounds.right <= innerWidth
+        && bounds.top >= 0 && bounds.bottom <= innerHeight, focused: document.activeElement.textContent.trim(),
+        color: focus.outlineColor, style: focus.outlineStyle, width: focus.outlineWidth, border: focus.borderTopColor,
+        overflow: document.documentElement.scrollWidth > innerWidth };
+    })()`)
+    assert.deepEqual(dialogLayout, { modal: true, inBounds: true, focused: 'Cancel', color: 'rgb(214, 0, 0)',
+      style: 'solid', width: '2px', border: 'rgba(0, 0, 0, 0)', overflow: false })
+    if (width === 320) {
+      const { root } = await send('DOM.getDocument')
+      const { nodeId } = await send('DOM.querySelector', { nodeId: root.nodeId, selector: 'dialog' })
+      const { nodes } = await send('Accessibility.getPartialAXTree', { nodeId })
+      const accessibleDialog = nodes.find(node => node.role?.value === 'dialog')
+      assert.equal(accessibleDialog?.name?.value, 'Delete your account?')
+      assert.match(accessibleDialog?.description?.value, /cannot be undone/)
+      await press('Tab', 'Tab', 9, 8)
+      assert.equal(await evaluate(`document.activeElement.getAttribute('aria-label')`), 'Show current password')
+      await press('Tab', 'Tab', 9)
+      assert.equal(await evaluate(`document.activeElement.textContent.trim()`), 'Cancel')
+      await press('Tab', 'Tab', 9)
+      const afterLast = await evaluate(`document.activeElement === document.body ? 'browser'
+        : document.querySelector('dialog').contains(document.activeElement) ? 'dialog' : 'background'`)
+      assert.notEqual(afterLast, 'background')
+      if (afterLast === 'browser') await press('Tab', 'Tab', 9)
+      assert.equal(await evaluate(`document.querySelector('dialog').contains(document.activeElement)`), true)
+      await evaluate(`button('Cancel').focus()`)
+    }
+    await capture(`account-settings-delete-modal-${width}.png`)
+    await evaluate(`button('Cancel').click()`)
+    await waitForPage(`!document.querySelector('dialog').open && document.activeElement === button('Delete Account')`, 'focus returning to Delete Account')
+  }
+  assert.deepEqual(await evaluate(`['account-username', 'account-email'].map(id => document.getElementById(id).readOnly)`), [true, true])
+  assert.equal(await evaluate(`['account-username', 'account-email'].every(id => {
+    const field = document.getElementById(id); field.focus(); field.select();
+    return field.value.slice(field.selectionStart, field.selectionEnd) === field.value
+      && getComputedStyle(field).outlineColor === 'rgb(214, 0, 0)';
+  })`), true)
+  assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll('main form input')).map(field => [field.name, field.autocomplete])`), [
+    ['username', 'username'], ['currentPassword', 'current-password'], ['newPassword', 'new-password'],
+    ['confirmNewPassword', 'new-password'], ['username', 'username'], ['currentPassword', 'current-password'],
+  ])
+  assert.equal(await evaluate(`button('Change Password').disabled`), true)
+  const rotatedPassword = 'Updated disposable browser password 731!'
+  await evaluate(`fill('account-currentPassword', 'incorrect');
+    fill('account-newPassword', ${JSON.stringify(rotatedPassword)});
+    fill('account-confirmNewPassword', 'mismatched');
+    document.querySelector('[aria-label="Show new password"]').click()`)
+  await waitForPage(`!button('Change Password').disabled`, 'completed password form')
+  await evaluate(`button('Change Password').click()`)
+  await waitForPage(`document.getElementById('account-confirmNewPassword-error')?.textContent === 'Passwords do not match.'`, 'inline password mismatch')
+  assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth`), true)
+  assert.deepEqual(await evaluate(`['currentPassword', 'newPassword', 'confirmNewPassword'].map(name => document.getElementById('account-' + name).type)`), ['password', 'text', 'password'])
+  await evaluate(`fill('account-confirmNewPassword', ${JSON.stringify(rotatedPassword)})`)
+  await evaluate(`button('Change Password').click()`)
+  await waitForPage(`document.getElementById('account-currentPassword-error')?.textContent === 'Current password is incorrect.'`, 'wrong current password feedback')
+  const beforeChange = await cookie()
+  await evaluate(`fill('account-currentPassword', ${JSON.stringify(password)})`)
+  await waitForPage(`getComputedStyle(button('Change Password')).backgroundColor === 'rgb(214, 0, 0)'`, 'enabled NJIT-red primary action')
+  await evaluate(`window.originalAccountFetch = window.fetch;
+  window.holdNextAccountRequest = path => {
+    window.accountAttempts = 0;
+    window.releaseAccountRequest = undefined;
+    window.fetch = async (url, options) => {
+      if (url === path) {
+        ++window.accountAttempts;
+        await new Promise(resolve => { window.releaseAccountRequest = resolve });
+      }
+      return originalAccountFetch(url, options);
+    };
+  };
+  holdNextAccountRequest('/api/auth/change-password')`)
+  await evaluate(`button('Change Password').click()`)
+  await waitForPage(`button('Changing password…')?.disabled && typeof releaseAccountRequest === 'function'`, 'pending password change')
+  assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth`), true)
+  await evaluate(`document.querySelector('section[aria-labelledby=account-security-heading] form').dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }))`)
+  assert.equal(await evaluate(`accountAttempts`), 1)
+  await evaluate(`releaseAccountRequest(); window.fetch = originalAccountFetch`)
+  await waitForPage(`document.querySelector('main [role=status]')?.textContent === 'Password changed successfully.'`, 'inline password success')
+  assert.equal(await evaluate(`document.documentElement.scrollWidth <= innerWidth`), true)
+  assert.ok((await cookie())?.value !== beforeChange.value)
+  assert.equal(await evaluate(`['currentPassword', 'newPassword', 'confirmNewPassword'].every(name => {
+    const input = document.getElementById('account-' + name); return input.value === '' && input.type === 'password';
+  })`), true)
+  await assertUser()
+  await evaluate(`button('Delete Account').click(); fill('delete-account-password', 'cancel this attempt')`)
+  assert.equal(await evaluate(`!document.querySelector('main .feedback-success')`), true)
+  await press('Escape', 'Escape', 27)
+  await waitForPage(`!document.querySelector('dialog').open && !document.getElementById('delete-account-password').value`, 'Escape clears deletion confirmation')
+  await assertUser()
+  await evaluate(`button('Delete Account').click(); fill('delete-account-password', 'incorrect')`)
+  await waitForPage(`!document.querySelector('dialog button[type=submit]').disabled`, 'completed deletion confirmation')
+  await evaluate(`document.querySelector('dialog button[type=submit]').click()`)
+  await waitForPage(`document.getElementById('delete-account-password-error')?.textContent === 'Current password is incorrect.'`, 'deletion password error')
+  assert.equal(await evaluate(`(() => {
+    const field = document.getElementById('delete-account-password');
+    return field.value === '' && field === document.activeElement && field.getAttribute('aria-invalid') === 'true'
+      && field.getAttribute('aria-describedby') === 'delete-account-password-error'
+      && document.getElementById('delete-account-password-error').getAttribute('role') === 'alert';
+  })()`), true)
+  await evaluate(`fill('delete-account-password', ${JSON.stringify(rotatedPassword)})`)
+  await evaluate(`holdNextAccountRequest('/api/auth/delete-account')`)
+  await evaluate(`document.querySelector('dialog button[type=submit]').click()`, true)
+  await waitForPage(`button('Deleting account…')?.disabled && document.querySelector('dialog input[type=password]').readOnly
+    && typeof releaseAccountRequest === 'function'`, 'pending deletion')
+  await evaluate(`document.querySelector('dialog form').dispatchEvent(new SubmitEvent('submit', { bubbles: true, cancelable: true }))`)
+  await press('Escape', 'Escape', 27)
+  assert.deepEqual(await evaluate(`({ attempts: accountAttempts, open: document.querySelector('dialog').open })`), { attempts: 1, open: true })
+  await evaluate(`releaseAccountRequest(); window.fetch = originalAccountFetch`)
+  await onPage('/login', '#username')
+  assert.equal((await auth('me')).status, 401)
+  assert.ok(!(await cookie()))
+  assert.deepEqual(sessions(), [])
+  assert.equal((await auth('login', { identifier: username, password: rotatedPassword })).status, 401)
+  assert.equal((await auth('register', credentials)).status, 201)
+  const rateUser = (await auth('login', { identifier: username, password })).body.user.id
+  await navigate('/account')
+  await onPage('/account', '#account-email')
+  for (let attempt = 0; attempt < 5; attempt++) {
+    assert.equal(await evaluate(`fetch('/api/auth/change-password', {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'NJIT-Course-Checker', 'X-Expected-User-Id': '${rateUser}' },
+      body: JSON.stringify({ currentPassword: 'incorrect', newPassword: 'another fixture password', confirmNewPassword: 'another fixture password' }),
+    }).then(response => response.status)`), 400)
+  }
+  await evaluate(`(() => {
+    const original = window.fetch;
+    window.fetch = async (url, options) => {
+      const response = await original(url, options);
+      if (url === '/api/auth/delete-account' && response.status === 429) window.accountRetrySeconds = Number(response.headers.get('Retry-After'));
+      return response;
+    };
+  })()`)
+  await evaluate(`button('Delete Account').click(); fill('delete-account-password', 'incorrect')`)
+  await waitForPage(`!document.querySelector('dialog button[type=submit]').disabled`, 'ready to observe actual server rate limit')
+  await evaluate(`document.querySelector('dialog button[type=submit]').click()`)
+  const cooldown = `document.getElementById('account-delete-cooldown')?.textContent`
+  await waitForPage(`${cooldown}?.includes('minutes') && document.activeElement === button('Cancel')`, 'minute countdown and focus after the server response')
+  const firstCountdown = await evaluate(cooldown)
+  const retrySeconds = await evaluate(`accountRetrySeconds`)
+  const displayedSeconds = [...firstCountdown.matchAll(/(\d+) (minute|second)s?/g)].reduce((total, [, value, unit]) =>
+    total + Number(value) * (unit === 'minute' ? 60 : 1), 0)
+  assert.ok(retrySeconds >= displayedSeconds && retrySeconds - displayedSeconds <= 2)
+  assert.equal(await evaluate(`button('Change Password').disabled && document.querySelector('dialog button[type=submit]').disabled
+    && document.getElementById('delete-account-password').value === '' && document.activeElement === button('Cancel')
+    && document.documentElement.scrollWidth <= innerWidth`), true)
+  await evaluate(`button('Cancel').click(); button('Delete Account').click()`)
+  await waitForPage(`document.querySelector('dialog').open && ${cooldown} && ${cooldown} !== ${JSON.stringify(firstCountdown)}`, 'the same countdown continued after reopening')
+  await capture('account-settings-cooldown-320.png')
+  await evaluate(`button('Cancel').click()`)
+  assert.equal((await auth('me')).body.user.id, rateUser)
+  console.log('PASS: Account Settings at 1440, 768, 390 and 320 px, including keyboard focus, password lifecycle, and shared server rate limit')
 
   // Restart around the limiter assertions so every request counts from zero
   // and the other browser scenarios receive fresh rate-limit counters.

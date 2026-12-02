@@ -182,6 +182,13 @@ Review partial, unfamiliar, or drifted schemas before retrying.
 
 ## Start and test the backend
 
+For Account Settings on an existing matching schema, run the updated initializer
+before starting the new backend. It grants `njit_app` `UPDATE (password_hash)`
+and `DELETE` on `Users`. The backend checks both grants during readiness. The
+first rollout requires a new sign-in for existing sessions. Before rolling back
+to a backend that predates credential-bound sessions, pause backend traffic and
+clear the `sessions` table. See the [session and rollback notes](../../backend/README.md#authentication-and-watchlists).
+
 Set `backend_image_tag` to the published backend tag, keep
 `checker_image_tag = null`, and [plan and apply](#provision-persistent-resources).
 The backend uses verified TLS to RDS. Terraform derives `APP_ORIGIN` from the

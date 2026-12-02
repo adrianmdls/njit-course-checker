@@ -17,7 +17,7 @@ test('the AWS initializer parser accepts the fresh email schema and rejects the 
   assert.throws(() => createStatements('njit_course_checker', legacyPath), /does not match the table allowlist/);
 });
 
-test('the AWS initializer adds only the missing email column privilege and validates grouped column grants', async () => {
+test('the AWS initializer adds the narrow Users grants and validates grouped column grants', async () => {
   const database = 'njit_course_checker';
   const verifier = '*' + 'A'.repeat(40);
   const user = '`njit_app`@`%`';
@@ -33,15 +33,15 @@ test('the AWS initializer adds only the missing email column privilege and valid
   const statements = [];
   await grantApplicationPrivileges({ query: async sql => statements.push(sql) }, database, current);
   assert.deepEqual(statements.filter(sql => sql.includes(target)), [
-    `GRANT UPDATE (\`email\`) ${target} TO 'njit_app'@'%'`,
+    `GRANT DELETE, UPDATE (\`email\`, \`password_hash\`) ${target} TO 'njit_app'@'%'`,
   ]);
-  for (const columns of ['`email`, `email_verified`', '`email_verified`, `email`']) {
-    const { current } = await existingGrants(grants(`UPDATE (${columns})`), database, verifier);
+  for (const columns of ['`email`, `email_verified`, `password_hash`', '`password_hash`, `email_verified`, `email`']) {
+    const { current } = await existingGrants(grants(`UPDATE (${columns}), DELETE`), database, verifier);
     const statements = [];
     await grantApplicationPrivileges({ query: async sql => statements.push(sql) }, database, current);
     assert.equal(statements.some(sql => sql.includes(target)), false);
   }
-  for (const unauthorized of ['UPDATE', 'UPDATE (`email_verified`, `password_hash`)']) {
+  for (const unauthorized of ['UPDATE', 'UPDATE (`email_verified`, `username`)']) {
     await assert.rejects(existingGrants(grants(unauthorized), database, verifier), /outside its allowed table grants/);
   }
 });

@@ -64,7 +64,8 @@ export async function componentHarness(fetch, auth = { user: { id: 1 }, refresh(
     useNavigate: () => () => { throw new Error('Unexpected navigation') },
     useLocation: () => ({ pathname: '/', search: '', hash: '' }), ...router,
   })
-  synthetic('lucide-react', { Search: 'Search', BookmarkPlus: 'BookmarkPlus', Check: 'Check', Bookmark: 'Bookmark', Trash2: 'Trash2', Info: 'Info', BellOff: 'BellOff', BellRing: 'BellRing', LoaderCircle: 'LoaderCircle', ChevronDown: 'ChevronDown', Clock: 'Clock', Mail: 'Mail' })
+  synthetic('lucide-react', { Search: 'Search', BookmarkPlus: 'BookmarkPlus', Check: 'Check', Bookmark: 'Bookmark', Trash2: 'Trash2', Info: 'Info', BellOff: 'BellOff', BellRing: 'BellRing', LoaderCircle: 'LoaderCircle', ChevronDown: 'ChevronDown', Clock: 'Clock', Mail: 'Mail',
+    Eye: 'Eye', EyeOff: 'EyeOff', ShieldCheck: 'ShieldCheck', TriangleAlert: 'TriangleAlert', UserRound: 'UserRound' })
   async function load(name) {
     if (modules.has(name)) return modules.get(name)
     const file = new URL(name === '../data/departmentNames' ? '../src/data/departmentNames.js'

@@ -75,6 +75,11 @@ test('MariaDB readiness rejects missing and partial migrations and verifies appl
     await admin.query(`CREATE USER '${appUser}'@'%' IDENTIFIED BY ?`, [password]);
     await grantApplicationPrivileges({ query: sql => admin.query(sql.replace("'njit_app'@'%'", `'${appUser}'@'%'`)) }, database, {});
     await validate(app);
+    for (const [grant, action] of [['UPDATE (password_hash)', 'UPDATE'], ['DELETE', 'DELETE FROM']]) {
+      await admin.query(`REVOKE ${grant} ON ${database}.Users FROM '${appUser}'@'%'`);
+      try { await assert.rejects(validateApplicationDatabase(app, false), new RegExp(`Database access denied for ${action} Users`)); }
+      finally { await admin.query(`GRANT ${grant} ON ${database}.Users TO '${appUser}'@'%'`); }
+    }
     await admin.query(`REVOKE UPDATE (email) ON ${database}.Users FROM '${appUser}'@'%'`);
     await assert.rejects(validate(app), /Database access denied for UPDATE Users/);
     await validateApplicationDatabase(app, false);
@@ -117,6 +122,9 @@ test('MariaDB readiness rejects missing and partial migrations and verifies appl
     await root.query('ALTER TABLE Watchlists DROP CONSTRAINT chk_watchlist_notifications');
     await assert.rejects(validate(app), /Missing database constraint chk_watchlist_notifications on Watchlists/);
     await root.query('ALTER TABLE Watchlists ADD CONSTRAINT chk_watchlist_notifications CHECK (notifications_enabled IN (0, 1))');
+    await root.query('ALTER TABLE Watchlists DROP FOREIGN KEY fk_watchlist_user');
+    await assert.rejects(validate(app), /Missing or incompatible database foreign key fk_watchlist_user/);
+    await root.query('ALTER TABLE Watchlists ADD CONSTRAINT fk_watchlist_user FOREIGN KEY (user_id) REFERENCES Users (id) ON DELETE CASCADE');
     await validate(app);
   });
 

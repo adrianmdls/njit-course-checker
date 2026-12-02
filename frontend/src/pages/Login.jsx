@@ -50,6 +50,9 @@ export default function Login() {
               : ' Check your inbox for a link to verify your email address.')}
           </p>
         )}
+        {location.state?.passwordChanged && (
+          <p role="status" className="feedback feedback-success mb-4">Password changed. Sign in with your new password.</p>
+        )}
         {link?.token && <p className="feedback mb-4">Log in with the account that received the verification email.</p>}
         {linkProblem === 'expired' && <p role="status" className="feedback feedback-warning mb-4">Your verification session expired. Reopen the latest email or log in to request a new link.</p>}
         <form onSubmit={handleSubmit} className="space-y-4 sm:space-y-6">

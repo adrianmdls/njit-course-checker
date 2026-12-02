@@ -48,11 +48,37 @@ session age limit of eight hours. In production it is also Secure and named
 `GET` and `HEAD /api/auth/me` leave the cookie alone so a delayed response
 can't overwrite a newer login cookie.
 
+Sessions are bound to the current password hash with a server-side HMAC keyed
+from `SESSION_SECRET`. Keep that secret stable across backend restarts. The
+first rollout requires users with older cookies to sign in again. When
+rolling back to code that predates credential binding, pause the backend and
+clear the `sessions` table before serving requests with the older backend.
+This prevents previously revoked cookies from authenticating again.
+
 Course search and watchlists require a session. Auth and watchlist mutations
 require JSON, an exact `Origin` matching `APP_ORIGIN`, and the header
 `X-Requested-With: NJIT-Course-Checker`. Auth JSON is limited to 8 KiB and
 watchlist JSON to 1 KiB. Production requires HTTPS through the trusted proxy.
 Auth, search, watchlist, and internal sync responses use `Cache-Control: no-store`.
+
+Account Settings exposes two JSON mutations behind the same authentication and
+email verification gate as the Account page. Send `X-Expected-User-Id` with the
+displayed user's numeric ID on both routes.
+
+| Endpoint | Body | Success |
+|---|---|---|
+| `POST /api/auth/change-password` | `currentPassword`, `newPassword`, `confirmNewPassword` | `200` with `{"session":"rotated"}` and a new cookie, or `{"session":"reauthenticate"}` if the change commits and the browser must sign in again |
+| `POST /api/auth/delete-account` | `currentPassword` | `204` and a cleared cookie |
+
+Both routes verify the current password and share a 15-minute budget of 20
+requests per IP and five authenticated requests per account. Further requests
+return `429` with `Retry-After`. Incorrect passwords and invalid fields return
+`400`. Password change rejects reuse, revokes all previous sessions, and keeps
+the original absolute deadline on the fresh session. Account deletion removes
+the user's watches, notification preferences, verification tokens, and email
+outbox rows in one database transaction. Other sessions are rejected immediately
+and removed on access or expiry. SMTP may still accept a message that passed
+the worker's final sendability check before deletion took effect.
 
 Watchlist writes use the authenticated user's ID and a positive section ID up
 to 4294967295. POST takes a JSON integer. PATCH and DELETE take a decimal path ID.
@@ -163,7 +189,7 @@ The defaults below apply in Compose unless marked otherwise.
 | `PORT` | Express port, default `3000`. |
 | `APP_ENV` | Compose defaults to `development` for local HTTP. Use `production` for HTTPS. A standalone backend requires one of these values. |
 | `APP_ORIGIN` | Required exact browser origin without a trailing slash. Compose defaults to `http://localhost:8080`. Production requires an HTTPS origin. |
-| `SESSION_SECRET` | Required session signing secret of at least 32 bytes. Changing it invalidates existing cookies. |
+| `SESSION_SECRET` | Required stable secret of at least 32 random bytes for signing cookies and deriving the session credential HMAC key. Changing it invalidates existing cookies. |
 | `CHECKER_API_TOKEN` | Machine credential shared with the checker. An empty or unset token makes both internal routes return `503`. |
 | `SEARCH_TERMS` | Search dropdown terms. Compose uses `CHECKER_TERMS`. ECS uses `checker_terms` when the checker service is enabled. |
 
@@ -575,16 +601,17 @@ trusted fresh schema before updating the fingerprint. The normal initializer
 continues to reject mismatches.
 
 For a matching schema, the AWS initializer allows `njit_app` to update
-`Users.email`, `Users.email_verified`, and `Watchlists.notifications_enabled`
-on their respective tables, read and write `EmailVerificationTokens`
+`Users.email`, `Users.email_verified`, `Users.password_hash`, and
+`Watchlists.notifications_enabled` on their respective tables, delete from
+`Users`, read and write `EmailVerificationTokens`
 (including consumed-token deletion), and select, insert, and update
 `EmailOutbox`. It still rejects privileges outside the allowlist.
 
 On an existing RDS deployment with the matching schema, publish and run the
-updated initializer task before rolling out the backend. It adds column-level
-`UPDATE (email)` on `Users` to `njit_app`. This change needs no schema migration
-or fingerprint update. The Compose app account already has the required
-permission. Follow the [AWS initializer guide](../docs/cloud_infrastructure/aws-db-initialization.md)
+updated initializer task before rolling out Account Settings. It adds
+`UPDATE (password_hash)` and `DELETE` on `Users` to `njit_app` using the existing
+schema fingerprint. The Compose app account already has these permissions.
+Follow the [AWS initializer guide](../docs/cloud_infrastructure/aws-db-initialization.md)
 for task deployment and verification.
 
 The worker uses `njit_email_worker` with the reviewed

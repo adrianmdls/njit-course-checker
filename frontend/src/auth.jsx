@@ -6,6 +6,7 @@ import { authDestination, readReturnTo, verificationRequiredPath } from './authN
 export { verificationRequiredPath }
 const sessionError = 'Unable to check your session. Please retry.'
 const sessionChangeKey = 'njit:session-change'
+const sessionMutations = new Set(['login', 'logout', 'change-password', 'delete-account'])
 
 export function accountHeaders(userId) {
   return { 'X-Expected-User-Id': String(userId) }
@@ -64,7 +65,7 @@ export async function authRequest(path, body, userId) {
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   }
   const response = path === 'me' ? await fetch(url, options)
-    : await sessionFetch(url, options, path === 'login' || path === 'logout' ? 'exclusive' : 'shared')
+    : await sessionFetch(url, options, sessionMutations.has(path) ? 'exclusive' : 'shared')
   if (!response.ok) {
     const data = await response.json().catch(() => null)
     const error = new Error(data?.error || 'Request failed')
@@ -85,8 +86,10 @@ export function AuthProvider({ children }) {
   const generation = useRef(0)
   const sessionRequest = useRef(0)
   const externalChange = useRef(0)
+  const credentialMutation = useRef(null)
   const channel = useRef(null)
   const refresh = useCallback(async (verificationDenied = false, { background = false } = {}) => {
+    if (credentialMutation.current !== null) return
     const version = generation.current
     const request = ++sessionRequest.current
     const current = () => version === generation.current && request === sessionRequest.current
@@ -193,24 +196,36 @@ export function AuthProvider({ children }) {
       }
     }
   }
-  async function logout() {
+  async function changeAccountSession(path, body) {
     if (!user) return
     const version = ++generation.current
     const change = externalChange.current
     try {
-      await authRequest('logout', {}, user.id)
+      let data
+      // A restoration between the credential write and cookie rotation can see the revoked cookie.
+      if (path !== 'logout') credentialMutation.current = version
+      try { data = await authRequest(path, body, user.id) }
+      finally { if (credentialMutation.current === version) credentialMutation.current = null }
+
       notifySessionChange()
-      if (version !== generation.current || change !== externalChange.current) await refresh()
-      else {
+      const rotated = data?.session === 'rotated'
+      if (version !== generation.current || change !== externalChange.current) {
+        await refresh(false, { background: rotated })
+      } else if (!rotated) {
         setUser(null)
         setError('')
       }
+      return data
     } catch (failure) {
-      if (failure.status === 401 || failure.code === 'ACCOUNT_CHANGED') await refresh()
-      else {
-        if (version === generation.current && change !== externalChange.current) await refresh()
-        throw failure
+      if (failure.status === 401 || failure.code === 'ACCOUNT_CHANGED') {
+        await refresh()
+        if (path === 'logout') return
+      } else if (failure.code === 'EMAIL_VERIFICATION_REQUIRED') {
+        await refresh(true)
+      } else if (version === generation.current && change !== externalChange.current) {
+        await refresh()
       }
+      throw failure
     } finally {
       if (version === generation.current) {
         generation.current += 1
@@ -218,7 +233,10 @@ export function AuthProvider({ children }) {
       }
     }
   }
-  return <AuthContext.Provider value={{ user, loading, error, refresh, login, logout, verificationChanged }}>{children}</AuthContext.Provider>
+  const logout = () => changeAccountSession('logout', {})
+  const changePassword = passwords => changeAccountSession('change-password', passwords)
+  const deleteAccount = currentPassword => changeAccountSession('delete-account', { currentPassword })
+  return <AuthContext.Provider value={{ user, loading, error, refresh, login, logout, verificationChanged, changePassword, deleteAccount }}>{children}</AuthContext.Provider>
 }
 export function useAuth() { return useContext(AuthContext) }
 

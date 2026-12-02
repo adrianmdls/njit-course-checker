@@ -6,7 +6,7 @@ const { join } = require('node:path');
 const APP_USER = 'njit_app';
 const ACCOUNT = "'njit_app'@'%'";
 const GRANTS = {
-  Users: ['SELECT', 'INSERT', 'UPDATE (`email`)', 'UPDATE (`email_verified`)'],
+  Users: ['SELECT', 'INSERT', 'DELETE', 'UPDATE (`email`)', 'UPDATE (`email_verified`)', 'UPDATE (`password_hash`)'],
   Courses: ['SELECT', 'INSERT', 'UPDATE'],
   Sections: ['SELECT', 'INSERT', 'UPDATE'],
   DepartmentSyncs: ['SELECT', 'INSERT', 'UPDATE'],

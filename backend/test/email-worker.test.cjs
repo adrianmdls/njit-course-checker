@@ -283,6 +283,46 @@ test('MariaDB worker eligibility, lifecycle, and terminal outcomes', {
     assert.equal((await getJob(id)).attempt_count, 1);
   });
 
+  await t.test('deletion before the final send check drops the job without starting SMTP', async () => {
+    const id = await enqueueCourse();
+    let checked = false;
+    const databasePool = { async getConnection() {
+      const connection = await pool.getConnection();
+      const execute = connection.execute.bind(connection);
+      connection.execute = async (query, params) => {
+        const checkingSend = query.sql.includes('AS sendable');
+        if (checkingSend) await pool.execute('DELETE FROM Users WHERE id = 1');
+        const result = await execute(query, params);
+        if (checkingSend) checked = true;
+        return result;
+      };
+      return connection;
+    } };
+    await runUntil(() => checked, { databasePool, sender: { async send() { assert.fail('A deleted job reached SMTP'); } } });
+    assert.equal(await getJob(id), undefined);
+  });
+
+  await t.test('an SMTP attempt already in progress cannot recreate or retry a deleted job', async () => {
+    await pool.execute("INSERT INTO Users (id, username, email, password_hash, email_verified) VALUES (3, 'new_subscriber', ?, 'fixture', TRUE)", [recipient]);
+    await pool.query('INSERT INTO Watchlists (id, user_id, section_id, notifications_enabled) VALUES (3, 3, 1, TRUE)');
+    const id = await enqueueCourse({ watchlist_id: 3 }, {}, 3);
+    const entered = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const owner = start({ sender: { async send() { entered.resolve(); return release.promise; } } });
+    try {
+      await Promise.race([entered.promise, owner.work.then(() => assert.fail('Worker exited before sending'))]);
+      assert.equal((await getJob(id)).attempt_count, 1);
+      await pool.execute('DELETE FROM Users WHERE id = 3');
+      assert.equal(await getJob(id), undefined);
+    } finally {
+      owner.stop();
+      release.reject(Object.assign(new Error('Test SMTP timeout'), { code: 'EMAIL_TEMPORARY_FAILURE', retryable: true }));
+      await owner.work;
+    }
+    assert.equal(await getJob(id), undefined);
+    assert.ok(!logEntries.some(entry => entry.event === 'email_job_retry' && entry.job_id === String(id)));
+  });
+
   const logs = JSON.stringify(logEntries);
   assert.ok([secret, pendingEmail, recipient, verificationToken, '#token=', '<script>', 'raw SMTP', 'private payload']
     .every(value => !logs.includes(value)), 'worker logs must not expose message or configuration data');

@@ -11,7 +11,9 @@ const createSync = require('../src/department-sync');
 
 const secret = 'watchlist-test-session-secret-at-least-32-bytes';
 const token = 'watchlist-checker-test-token';
-const user = { id: 1, username: 'watcher', email: 'watcher@example.invalid', email_verified: 0 };
+const user = { id: 1, username: 'watcher', email: 'watcher@example.invalid', email_verified: 0, password_hash: 'fixture-hash' };
+const credentialKey = createHmac('sha256', secret).update('njit:session-credentials:v1').digest();
+const credentialBinding = createHmac('sha256', credentialKey).update(`${user.id}\0${user.password_hash}`).digest('hex');
 const signedCookie = id => `njit.sid=${encodeURIComponent(`s:${id}.${createHmac('sha256', secret).update(id).digest('base64').replace(/=+$/, '')}`)}`;
 const validCookie = signedCookie('valid-session');
 const preference = { notifications_enabled: true };
@@ -25,7 +27,7 @@ function fakePool(execute = async () => { throw new Error('Watchlist SQL must no
         if (!['valid-session', 'expired-session', 'deleted-user'].includes(id)) return [[]];
         return [[{ expires: Math.floor(Date.now() / 1000) + 1800,
           data: JSON.stringify({ cookie: { maxAge: 1800000, path: '/' },
-            userId: id === 'deleted-user' ? 2 : 1,
+            userId: id === 'deleted-user' ? 2 : 1, credentialBinding,
             authenticatedAt: Date.now() - (id === 'expired-session' ? 9 * 3600000 : 0) }) }]];
       }
       return [[]];
