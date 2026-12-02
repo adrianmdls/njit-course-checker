@@ -118,9 +118,10 @@ test('MariaDB worker eligibility, lifecycle, and terminal outcomes', {
     const [verify, courseEmail] = deliveries;
     assert.equal(verify.to, pendingEmail);
     const link = `${origin}/verify-email#token=${token}`;
-    assert.ok(verify.text.includes(link) && verify.html.includes(link), 'both bodies must contain the fragment link');
+    assert.ok(verify.text.split('\n').includes(link));
+    assert.equal(verify.html.split(`href="${link}"`).length - 1, 2, 'CTA and fallback must use the exact fragment URL');
     assert.equal(courseEmail.to, recipient);
-    assert.match(courseEmail.text, /Available seats: 2/);
+    assert.match(courseEmail.text, /At last check\nCapacity: 30\nEnrolled: 28\nAvailable: 2/);
     assert.match(courseEmail.html, /Algorithms &lt;script&gt; &amp; &quot;logic&quot;/);
     assert.doesNotMatch(courseEmail.html, /<script>/);
     assert.match(courseEmail.html, /href="https:\/\/course-checker\.example\.invalid\/dashboard"/);

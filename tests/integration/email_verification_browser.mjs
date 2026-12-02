@@ -61,14 +61,6 @@ async function message(subject, count = 1, recipient = email) {
   return mailpit(`message/${encodeURIComponent(messages[0].ID)}`)
 }
 
-async function verificationLink(count, recipient = email) {
-  const mail = await message('Verify your NJIT Course Checker email', count, recipient)
-  const path = /\/verify-email#token=[A-Za-z0-9_-]{43}/.exec(mail.Text)?.[0]
-  assert.ok(path && mail.Text.includes(origin + path) && mail.HTML.includes(origin + path),
-    'Both mail bodies include a verification URL for the disposable frontend')
-  return origin + path
-}
-
 async function observe(status, enrolled) {
   const response = await fetch(`${origin}/api/internal/sync/department`, {
     method: 'POST',
@@ -123,6 +115,9 @@ try {
         }
       }
       const response = await realFetch(path, options)
+      if (response.status === 201 && path === '/api/auth/register') {
+        window.registration = { status: response.status, body: await response.clone().json() }
+      }
       if (response.ok && path === '/api/watchlist' && !options?.method && window.holdWatchlist) {
         window.holdWatchlist = false
         const data = await response.clone().json()
@@ -156,6 +151,17 @@ try {
     return result.result.value
   }
   const evaluate = expression => evaluateIn(sessionId, expression)
+
+  async function verificationLink(count, recipient = email) {
+    const mail = await message('Verify your NJIT Course Checker email', count, recipient)
+    const path = /\/verify-email#token=[A-Za-z0-9_-]{43}/.exec(mail.Text)?.[0]
+    assert.ok(path && mail.Text.split(/\r?\n/).includes(origin + path), 'Plain text includes the exact disposable verification URL')
+    const url = origin + path
+    const links = await evaluate(`Array.from(new DOMParser().parseFromString(${JSON.stringify(mail.HTML)}, 'text/html').links,
+      anchor => ({ label: anchor.textContent.trim(), href: anchor.getAttribute('href') }))`)
+    assert.deepEqual(links, [{ label: 'Verify email address', href: url }, { label: url, href: url }])
+    return links[0].href
+  }
   const waitIn = (session, expression, description) => waitFor(async () => {
     try { return await evaluateIn(session, expression) }
     catch (error) {
@@ -179,12 +185,12 @@ try {
     await waitPage(`performance.timeOrigin !== ${previous}`, 'reload creating a new document')
   }
   const verificationRequired = () => waitPage(
-    `location.pathname === '${requiredPath}' && ${text('main h1', 'Verify your email to continue')}`, 'the verification-required page')
+    `location.pathname === '${requiredPath}' && document.querySelector('main h1')?.textContent === 'Verify your email'`, 'the verification-required page')
   const followLink = path => evaluate(`document.querySelector('main a[href="${path}"]').click()`)
   const loginForm = "location.pathname === '/login' && Boolean(document.getElementById('username'))"
   const confirmForm = "location.pathname === '/verify-email' && Boolean(window.button?.('Verify email'))"
   const requiredForm = `location.pathname === '${requiredPath}' && Boolean(window.button?.('Check verification status'))`
-  const watched = "document.querySelector('#watchlist-heading')?.textContent === 'Watchlist (1)' && document.querySelector('tbody')?.textContent.includes('12345')"
+  const watched = "document.querySelector('#watchlist-summary dd')?.textContent === '1' && document.querySelector('tbody')?.textContent.includes('12345')"
   const empty = "document.body.textContent.includes('Your watchlist is empty.')"
   const login = async (account, next, session = sessionId) => {
     await waitIn(session, loginForm, 'login')
@@ -304,6 +310,11 @@ try {
   assert.deepEqual(sql('SELECT username FROM Users WHERE username = ?', ['verification_browser']), [])
   await evaluate(`fill('register-email', ${JSON.stringify(email)}); document.querySelector('button[type=submit]').click()`)
   await waitPage(text('[role=status]', 'Check your inbox'), 'registration success with email guidance')
+  assert.deepEqual(await evaluate('window.registration'), {
+    status: 201,
+    body: { message: 'Account created. Please log in.', verification_email_queued: true },
+  })
+  console.log('PASS healthy registration omits the delay flag and Login shows normal inbox guidance')
   const first = await verificationLink(1)
   // This account represents a pre-existing user with no verification issuance.
   sql(`INSERT INTO Users (username, email, password_hash)
@@ -481,9 +492,27 @@ try {
   await followLink(requiredPath)
   await reload()
   await verificationRequired()
+  assert.equal(await evaluate("document.querySelector('main details').open"), false)
+  assert.equal(await evaluate("document.getElementById('correct-email').checkVisibility()"), false)
+  const pressKey = async (key, code, windowsVirtualKeyCode) => {
+    const event = { key, code, windowsVirtualKeyCode }
+    await send('Input.dispatchKeyEvent', {
+      ...event, type: 'keyDown', ...(key === 'Enter' ? { text: '\r' } : {}),
+    })
+    await send('Input.dispatchKeyEvent', { ...event, type: 'keyUp' })
+  }
+  await evaluate("button('Check verification status').focus()")
+  await pressKey('Tab', 'Tab', 9)
+  assert.equal(await evaluate('document.activeElement.textContent.trim()'), 'Wrong email address?')
+  await pressKey('Enter', 'Enter', 13)
+  await waitPage("document.querySelector('main details').open && document.getElementById('correct-email').checkVisibility()", 'keyboard opening of the correction disclosure')
+  await pressKey('Tab', 'Tab', 9)
+  assert.equal(await evaluate('document.activeElement.id'), 'correct-email')
+  assert.equal(await evaluate('document.activeElement.labels[0].textContent'), 'New email address')
   const editEmail = address => evaluate(`fill('correct-email', ${JSON.stringify(address)}); button('Update email and send link').click()`)
   await editEmail('student..alias@example.invalid')
   await waitPage(text('#correct-email-error', 'Enter a single email address'), 'field-level email correction validation')
+  assert.equal(await evaluate("document.getElementById('correct-email-error').checkVisibility()"), true)
   assert.ok(await evaluate(text('main strong', email)))
   await editEmail(other)
   await waitPage(text('#correct-email-error', 'already in use'), 'duplicate correction validation')
@@ -502,7 +531,7 @@ try {
   await navigate(correctedLink)
   await confirmedPage()
   assert.ok(await evaluate(text('main strong', correctedEmail)))
-  console.log('PASS field errors, cross-tab email correction, Mailpit delivery to the new address and rejection of the superseded link')
+  console.log('PASS keyboard disclosure, visible field errors, cross-tab email correction, Mailpit delivery to the new address and rejection of the superseded link')
 
   const before = await evaluate('window.verificationPosts')
   await evaluate("window.holdVerification = true; button('Verify email').click()")
@@ -541,10 +570,10 @@ try {
   await click('Add')
   await waitPage("Boolean(button('Added'))", 'added watch')
   await click('Watchlist')
-  const notify = "document.querySelector('button[aria-describedby=notify-help]')"
+  const notify = "document.querySelector('button[role=switch][aria-describedby=notify-help]')"
   await waitPage(`${notify} && !${notify}.disabled`, 'watchlist row')
   await evaluate(`${notify}.click()`)
-  await waitPage(`${notify}.getAttribute('aria-pressed') === 'true' && !${notify}.disabled`, 'saved Notify preference')
+  await waitPage(`${notify}.getAttribute('aria-checked') === 'true' && ${notify}.getAttribute('aria-busy') === 'false'`, 'saved Notify preference')
 
   await navigate(correctedLink)
   await waitPage(text('[role=status]', 'Your email is already verified'), 'previously used link for verified account')
@@ -637,6 +666,25 @@ try {
   assert.equal(await secondTab.evaluate('performance.timeOrigin'), watchlistDocument)
   await secondTab.close()
   console.log('PASS cross-tab account switching and logout, focus revalidation, rejected stale mutation, and delayed watchlist response')
+
+  deploy('stop', 'mailpit')
+  await waitFor(async () => {
+    const { status, body } = await request('/api/ready')
+    return status === 503 && body.database === 'ready' && body.email === 'unavailable'
+  }, 'readiness reporting the SMTP outage', 40000)
+  await navigate('/register')
+  await waitPage("Boolean(document.getElementById('register-confirm'))", 'registration form during the SMTP outage')
+  await evaluate(`fill('register-username', 'readiness_fixture'); fill('register-email', 'readiness@example.invalid');
+    fill('register-password', ${JSON.stringify(password)}); fill('register-confirm', ${JSON.stringify(password)});
+    document.querySelector('button[type=submit]').click()`)
+  await waitPage(`location.pathname === '/login' && ${text('[role=status]', 'Your verification email was queued. Delivery is delayed.')}`,
+    'Login warning during the SMTP outage')
+  assert.deepEqual(await evaluate('window.registration'), {
+    status: 201,
+    body: { message: 'Account created. Please log in.', verification_email_queued: true, email_delivery_delayed: true },
+  })
+  console.log('PASS registration sets the delay flag and Login warns during a real SMTP outage')
+
   const frontend = deploy('ps', '-q', 'frontend').toString().trim()
   const emittedTokens = [first, replacement, correctedLink, remoteLink].map(link => new URL(link).hash.slice('#token='.length))
   for (const container of [frontend, backend]) {

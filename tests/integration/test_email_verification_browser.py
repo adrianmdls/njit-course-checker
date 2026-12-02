@@ -1,4 +1,8 @@
-"""Run the email frontend with a disposable MariaDB, worker, Mailpit and Chrome."""
+"""Run the email frontend with a disposable MariaDB, worker, Mailpit and Chrome.
+
+The stale-worker case loads its entrypoint from PRE_READINESS. A shallow
+checkout must fetch the history containing that revision before running it.
+"""
 
 import json
 import os
@@ -15,8 +19,25 @@ from urllib.request import Request, urlopen
 from test_pipeline import COMPOSE, ROOT, run_browser
 
 
+# Last revision before the worker health listener was introduced.
+PRE_READINESS = "47207fd54952cea65b4d7a1e8330426716132789"
+STALE_WORKER_SOURCE = f"{PRE_READINESS}:backend/src/email-worker.js"
+
+
+def read_stale_worker_source():
+    result = subprocess.run(["git", "show", STALE_WORKER_SOURCE], cwd=ROOT, capture_output=True)
+    if result.returncode != 0:
+        raise RuntimeError(
+            f"The stale-worker regression requires {STALE_WORKER_SOURCE}. "
+            "Fetch the history containing this revision (for a shallow clone, run "
+            "'git fetch --unshallow' against the repository remote) and rerun the test."
+        )
+    return result.stdout
+
+
 class EmailVerificationBrowserTests(unittest.TestCase):
     def test_disposable_verification_and_course_notification(self):
+        stale_worker_source = read_stale_worker_source()
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             port = listener.getsockname()[1]
@@ -34,8 +55,9 @@ class EmailVerificationBrowserTests(unittest.TestCase):
                         SMTP_TLS_MODE="none", SMTP_USER="", SMTP_PASSWORD="", API_SCHEME="http")
         env = {**os.environ, **settings}
 
-        def command(*args):
-            result = subprocess.run(base + list(args), env=env, capture_output=True, text=True, timeout=600)
+        def command(*args, override=None):
+            options = ["-f", str(override)] if override else []
+            result = subprocess.run(base + options + list(args), env=env, capture_output=True, text=True, timeout=600)
             self.assertEqual(result.returncode, 0, f"Disposable Compose {args[0]} failed\n{result.stdout}\n{result.stderr}")
             return result.stdout.strip()
 
@@ -68,6 +90,22 @@ class EmailVerificationBrowserTests(unittest.TestCase):
                 .then(([result]) => console.log(JSON.stringify(result))).finally(() => pool.end());"""
             return json.loads(command("exec", "-T", "backend", "node", "-e", code, statement, json.dumps(params)))
 
+        def delivered(recipient):
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                try:
+                    _, payload = http(inbox + "/api/v1/messages")
+                except URLError:
+                    time.sleep(0.25)
+                    continue
+                messages = [mail for mail in payload.get("messages", [])
+                            if mail["Subject"] == "Verify your NJIT Course Checker email"
+                            and any(to["Address"] == recipient for to in mail["To"])]
+                if messages:
+                    return messages
+                time.sleep(0.25)
+            self.fail("Timed out waiting for verification delivery to disposable Mailpit")
+
         healthy = (200, {"status": "ready", "database": "ready", "email": "ready"})
         delayed = (503, {"status": "unavailable", "database": "ready", "email": "unavailable"})
 
@@ -90,13 +128,53 @@ class EmailVerificationBrowserTests(unittest.TestCase):
         ready(delayed)
         self.assertEqual(http(settings["APP_ORIGIN"] + "/api/health"),
                          (200, {"status": "ok", "database": "connected"}))
+        inbox = "http://" + command("port", "mailpit", "8025")
+        backend = command("ps", "-q", "backend")
+        database = command("ps", "-q", "db")
+        with tempfile.TemporaryDirectory(prefix="njit-stale-worker-") as fixture:
+            worker = Path(fixture) / "email-worker.js"
+            worker.write_bytes(stale_worker_source)
+            override = Path(fixture) / "stale-worker.yaml"
+            override.write_text(f"""services:
+  email-worker:
+    networks: !override [email-db, email]
+    healthcheck:
+      disable: true
+    volumes:
+      - {json.dumps(f'{worker}:/app/src/email-worker.js:ro')}
+""", encoding="utf-8")
+            command("up", "-d", "--no-build", "--no-deps", "--wait", "--wait-timeout", "90", "email-worker",
+                    override=override)
+            stale_worker = command("ps", "-q", "email-worker")
+            no_listener = """fetch('http://127.0.0.1:3001/health', { signal: AbortSignal.timeout(1500) })
+              .then(() => process.exit(1), error => console.log(error.cause?.code ?? error.name))"""
+            self.assertEqual(command("exec", "-T", "email-worker", "node", "-e", no_listener), "ECONNREFUSED")
+            ready(delayed)
+            stale_address = "stale-worker@example.invalid"
+            status, registration = http(settings["APP_ORIGIN"] + "/api/auth/register", {
+                "username": "stale_worker_fixture", "email": stale_address, "password": "disposable-stale-worker-password",
+            })
+            self.assertEqual(status, 201)
+            self.assertIs(registration["verification_email_queued"], True)
+            self.assertIs(registration["email_delivery_delayed"], True)
+            self.assertEqual(len(delivered(stale_address)), 1)
+            self.assertEqual(http(settings["APP_ORIGIN"] + "/api/ready"), delayed)
+            command("up", "-d", "--no-build", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", "90", "email-worker")
+        self.assertNotEqual(command("ps", "-q", "email-worker"), stale_worker)
+        self.assertEqual(command("ps", "-q", "backend"), backend)
+        self.assertEqual(command("ps", "-q", "db"), database)
+        ready(healthy)
+        print("PASS stale worker delivered despite unavailable readiness, and worker-only recreation restored readiness", flush=True)
+
+        command("stop", "email-worker")
+        ready(delayed)
         command("up", "-d", "--no-build", "--wait", "--wait-timeout", "90", "email-worker")
         ready(healthy)
         identity = {
             "project": project,
             "origin": settings["APP_ORIGIN"],
-            "backend": command("ps", "-q", "backend"),
-            "inbox": "http://" + command("port", "mailpit", "8025"),
+            "backend": backend,
+            "inbox": inbox,
             "compose": base[1:],
             "settings": settings,
         }
@@ -104,19 +182,7 @@ class EmailVerificationBrowserTests(unittest.TestCase):
         self.assertEqual(browser.returncode, 0, browser.stdout)
         print(browser.stdout, flush=True)
 
-        command("stop", "email-worker")
-        ready(delayed)
-        command("up", "-d", "--no-build", "--wait", "--wait-timeout", "90", "email-worker")
-        ready(healthy)
-        command("stop", "mailpit")
-        ready(delayed)
         email = "readiness@example.invalid"
-        status, registration = http(settings["APP_ORIGIN"] + "/api/auth/register", {
-            "username": "readiness_fixture", "email": email, "password": "disposable-readiness-password",
-        })
-        self.assertEqual(status, 201)
-        self.assertTrue(registration["verification_email_queued"])
-        self.assertTrue(registration["email_delivery_delayed"])
         deadline = time.monotonic() + 30
         while time.monotonic() < deadline:
             [job] = sql("""SELECT status, attempt_count, last_error_code FROM EmailOutbox
@@ -151,20 +217,8 @@ class EmailVerificationBrowserTests(unittest.TestCase):
             WHERE email_type='verification' AND status='pending' AND attempt_count=1
               AND user_id=(SELECT id FROM Users WHERE email=?)"""
         self.assertEqual(sql(retry, [email])["affectedRows"], 1)
-        deadline = time.monotonic() + 30
         inbox = "http://" + command("port", "mailpit", "8025")
-        messages = []
-        while time.monotonic() < deadline:
-            try:
-                _, payload = http(inbox + "/api/v1/messages")
-            except URLError:
-                time.sleep(0.25)
-                continue
-            messages = [mail for mail in payload.get("messages", []) if any(to["Address"] == email for to in mail["To"])]
-            if messages:
-                break
-            time.sleep(0.25)
-        self.assertEqual(len(messages), 1)
+        self.assertEqual(len(delivered(email)), 1)
         print("PASS missing and stopped workers, SMTP outage, queued-email feedback, queue counts, and recovered Mailpit delivery", flush=True)
 
 

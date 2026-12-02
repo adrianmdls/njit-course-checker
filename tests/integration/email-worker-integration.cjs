@@ -47,11 +47,11 @@ async function main() {
   const route = createSync(pool, 'fixture', true).stack.find(layer => layer.route?.methods.post).route.stack.at(-1).handle;
   async function observe(status, enrolled) {
     const snapshot = { subject: 'CS', term: '202710', sections: [ { course: 'CS 100', title: 'Intro <topics> & logic',
-      crn: '12345', section: '001', status, max_enrollment: 30, current_enrollment: enrolled } ] };
+      crn: '01234', section: '001', status, max_enrollment: 30, current_enrollment: enrolled } ] };
     await route({ body: snapshot }, { json() {} }, error => { throw error; });
   }
   await observe('CLOSED', 30);
-  const [[section]] = await pool.query("SELECT id FROM Sections WHERE crn = '12345'");
+  const [[section]] = await pool.execute('SELECT id FROM Sections WHERE crn = ?', ['01234']);
   await pool.execute('INSERT INTO Watchlists (user_id, section_id, notifications_enabled) VALUES (?, ?, TRUE)',
     [watcher.insertId, section.id]);
   await observe('OPEN', 28);
@@ -69,16 +69,22 @@ async function main() {
   }
   const verification = await captured('Verify your NJIT Course Checker email', verificationRecipient);
   const match = /http:\/\/localhost:8080\/verify-email#token=([A-Za-z0-9_-]{43})/.exec(verification.Text);
-  assert.ok(match && verification.HTML.includes(match[0]), 'the exact fragment URL appears in both email bodies');
+  assert.ok(match, 'the exact fragment URL appears in the plain-text email');
+  assert.equal(verification.HTML.split(`href="${match[0]}"`).length - 1, 2);
+  assert.ok(verification.HTML.includes(`>${match[0]}</a>`), 'the fallback URL is visible and copyable');
   const [[issuance]] = await pool.execute('SELECT token_hash FROM EmailVerificationTokens WHERE user_id = ?', [verify.insertId]);
   assert.ok(issuance.token_hash.equals(digestVerificationToken(match[1])), 'the mailed token matches the current issuance');
   for (const [action, status, enrolled, seats] of [['opened', 'Open', 28, 2], ['closed', 'Closed', 30, 0]]) {
     const message = await captured(`NJIT course section ${action}`, courseRecipient);
-    for (const line of ['Course: CS 100', 'Title: Intro <topics> & logic', 'Term: 202710', 'CRN: 12345', 'Section: 001',
-      `Status: ${status}`, 'Capacity: 30', `Enrollment: ${enrolled}`, `Available seats: ${seats}`, `${origin}/dashboard`,
-      'Course availability may change']) assert.ok(message.Text.includes(line), `missing course detail ${line}`);
+    const plainText = message.Text.replaceAll('\r\n', '\n');
+    for (const line of ['Course: CS 100', 'Title: Intro <topics> & logic', 'Term: 202710', 'CRN: 01234', 'Section: 001',
+      `Status: ${status}`, `At last check\nCapacity: 30\nEnrolled: ${enrolled}\nAvailable: ${seats}`, `${origin}/dashboard`,
+      'Course availability may change']) assert.ok(plainText.includes(line), `missing course detail ${line}`);
     assert.ok(message.HTML.includes('Intro &lt;topics&gt; &amp; logic') && !message.HTML.includes('<topics>'));
     assert.ok(message.HTML.includes(`href="${origin}/dashboard"`));
+    for (const field of [status, '001', '01234', 'At last check', 'Capacity', 'Enrolled', 'Available', String(seats)]) {
+      assert.ok(message.HTML.includes(`>${field}<`), `missing HTML course detail ${field}`);
+    }
   }
 
   const worker = await mysql.createConnection({ host: process.env.DB_HOST, database: process.env.DB_NAME,
