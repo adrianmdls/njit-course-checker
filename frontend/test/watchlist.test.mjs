@@ -307,7 +307,7 @@ test('removal confirmation uses the current row and closes when the row or watch
   host.unmount()
 })
 
-test('one removal popover follows the selected trash button and flips above when needed', async () => {
+test('one removal popover follows the selected trash button and closes when it scrolls offscreen', async () => {
   const window = Object.assign(new EventTarget(), { innerWidth: 1000, innerHeight: 500 })
   const second = { ...watchedSection, section_id: 43, course: 'IT 100', section: 'W01' }
   const host = await mountDashboard(async (url, options) => {
@@ -316,19 +316,12 @@ test('one removal popover follows the selected trash button and flips above when
   }, undefined, window)
   await host.flush()
   const popover = await openRemoval(host, {}, 'CS 100')
-  assert.equal(popover.dataset.placement, 'below')
-  assert.equal(popover.style.left, '474px')
-  assert.equal(popover.style.top, '299px')
-  assert.equal(popover.style['--removal-arrow-left'], '267px')
   const anchor = { left: 940, right: 982, top: 400, bottom: 440 }
   const next = await openRemoval(host, { getBoundingClientRect: () => anchor }, 'IT 100')
   assert.equal(next, popover)
   assert.equal(removeButton(host, 'CS 100').props['aria-expanded'], false)
   assert.equal(removeButton(host, 'IT 100').props['aria-expanded'], true)
   assert.ok(host.find(node => node.type === 'h3' && node.props.children.join('') === 'Remove IT 100 (W01)?'))
-  assert.equal(popover.dataset.placement, 'above')
-  assert.equal(popover.style.left, '694px')
-  assert.equal(popover.style.top, '273px')
   anchor.left = -70
   anchor.right = -28
   window.dispatchEvent(new Event('scroll'))

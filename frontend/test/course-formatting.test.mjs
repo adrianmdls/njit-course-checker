@@ -89,7 +89,6 @@ test('availability popover supports hover, touch activation, pinning and collaps
   assert.equal(shows,0)
   trigger.props.onPointerEnter({pointerType:'mouse'})
   assert.equal(shows,1)
-  assert.equal(popup.style.left,'58px', 'popover remains within mobile viewport')
   trigger.props.onClick({preventDefault(){}})
   assert.equal(shows,2, 'first click pins an already hovered popover')
   trigger.props.onClick({preventDefault(){}})

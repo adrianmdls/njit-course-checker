@@ -83,9 +83,12 @@ pagination/filtering and session expiry. Temporary desktop/mobile captures suppo
 visual inspection. Browser-created watches are removed before the integration
 runner compares all original catalog, section, watchlist and sync records.
 
-Run the existing Python suite, `npm test --prefix backend` with a disposable test
-database, frontend lint/build, and `RUN_BROWSER_TESTS=1 python3 -B
-tests/integration/test_pipeline.py`. Never set TEST_DB_PORT to an application DB.
+For complete regression testing, follow the
+[disposable verification guide](banner-smoke-test.md#complete-regression-pass),
+including the [serial backend suite against disposable MariaDB](../../backend/README.md#tests).
+The [fast feedback commands](banner-smoke-test.md#fast-feedback) cover Python
+unit tests and database-free backend and frontend tests. Run frontend lint and
+build for frontend changes. Never set `TEST_DB_PORT` to an application DB.
 Only test-owned tmpfs containers/schemas are created/removed; no application
 volume, existing container or live Banner endpoint is used.
 

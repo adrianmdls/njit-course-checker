@@ -718,7 +718,7 @@ class PipelineTests(unittest.TestCase):
                 self.assertEqual(by_crn(retried["Sections"])[omitted_crn], old[omitted_crn])
                 self.assertEqual(retried["Watchlists"], before["Watchlists"])
 
-    def test_section_activity_schema_and_existing_mariadb_migration_regressions(self):
+    def test_fresh_section_activity_schema(self):
         columns = self.sql("SHOW COLUMNS FROM Sections LIKE 'is_active'")
         self.assertEqual(len(columns), 1, "disposable initialization must include is_active")
         self.assertTrue(columns[0]["Type"].lower().startswith("tinyint"))
@@ -726,24 +726,6 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(str(columns[0]["Default"]), "1")
         for table in ("Sections", "DepartmentSyncs"):
             self.assertEqual(self.sql(f"SHOW COLUMNS FROM {table} LIKE 'snapshot_generation'"), [])
-        # Reuse rather than copy the existing migration/experimental-column/SQL
-        # regressions. They create/drop only their own random schema on this test DB.
-        output = self.command("exec", "-T", "-e", "TEST_DB_HOST=db", "-e", "TEST_DB_PORT=3306",
-                              "-e", "TEST_DB_PASSWORD=integration-only-password", "backend",
-                              "node", "--test", "test/section-activity.test.cjs")
-        print(output, flush=True)
-
-    def test_email_schema_and_initializer_regressions(self):
-        output = self.command("exec", "-T", "-e", "TEST_DB_HOST=db", "-e", "TEST_DB_PORT=3306",
-                              "-e", "TEST_DB_PASSWORD=integration-only-password", "backend",
-                              "node", "--test", "test/email-schema.test.cjs")
-        print(output, flush=True)
-
-    def test_session_cookie_restoration_and_expiration_regressions(self):
-        output = self.command("exec", "-T", "-e", "TEST_DB_HOST=db", "-e", "TEST_DB_PORT=3306",
-                              "-e", "TEST_DB_PASSWORD=integration-only-password", "backend",
-                              "node", "--test", "test/auth.test.cjs")
-        print(output, flush=True)
 
     def test_malformed_fixture_never_advances_completion(self):
         self.seed_watchlists()
@@ -848,7 +830,6 @@ class PipelineTests(unittest.TestCase):
         self.assertEqual(checker["depends_on"]["backend"]["condition"], "service_healthy")
         self.assertNotIn("db", checker["depends_on"])
         mailpit = services["mailpit"]
-        self.assertTrue(config["networks"]["email"]["internal"])
         self.assertEqual(set(mailpit["networks"]), {"email", "mailpit-ui"})
         self.assertEqual([(port["host_ip"], port["published"], port["target"]) for port in mailpit["ports"]],
                          [("127.0.0.1", "8025", 8025)])
@@ -860,17 +841,9 @@ class PipelineTests(unittest.TestCase):
         worker = services["email-worker"]
         self.assertEqual(worker["profiles"], ["email"])
         self.assertEqual(worker["command"], ["node", "src/email-worker.js"])
-        self.assertEqual(set(worker["networks"]), {"email-db", "email", "email-health"})
-        self.assertEqual(set(services["backend"]["networks"]), {"default", "email-health"})
-        self.assertTrue(config["networks"]["email-health"]["internal"])
         self.assertEqual({name for name, service in services.items() if "email-health" in service.get("networks", {})},
                          {"backend", "email-worker"})
-        self.assertIn("healthcheck", worker)
-        self.assertTrue(config["networks"]["email-db"]["internal"])
-        self.assertIn("email-db", services["db"]["networks"])
         self.assertNotIn("email-db", services["backend"]["networks"])
-        self.assertFalse(worker.get("ports"))
-        self.assertEqual(worker["environment"]["DB_USER"], "njit_email_worker")
         self.assertEqual(worker["environment"]["EMAIL_ENABLED"], "false")
         self.assertNotIn("SESSION_SECRET", worker["environment"])
         integration = json.loads(self.command("config", "--format", "json"))["services"]

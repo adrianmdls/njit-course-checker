@@ -32,8 +32,7 @@ The pipeline checks:
   rejection above it, and unchanged Nginx and Express limits on the login route.
 - Session-authenticated search, term and department options, filters, sorting,
   pagination, and watchlist reads through Nginx.
-- Existing-volume migration cases on a disposable schema, session restoration
-  and expiration, production HTTPS and cookie behavior, and Compose wiring.
+- Fresh section schema, production HTTPS and cookie behavior, and Compose wiring.
 
 ## Optional Chrome tests
 
@@ -69,7 +68,7 @@ RUN_BROWSER_TESTS=1 python3 -B tests/integration/test_pipeline.py \
   PipelineTests.test_disposable_authentication_browser_lifecycle
 ```
 
-## Focused development tests
+## Fast feedback
 
 For Python unit tests, use Python 3 on a Unix-like system and install
 `requirements.txt` in your virtual environment.
@@ -79,10 +78,29 @@ python3 -B -m unittest discover -s tests -p 'test_*.py' -v
 ```
 
 For standalone Node tests, use Node.js 24 or newer and install each package's
-locked dependencies. See [backend tests](../../backend/README.md#tests) for
-running against an isolated MariaDB instance and
-[frontend tests, lint, and build](../../frontend/README.md#verification-and-build)
-for React development.
+locked dependencies. Use the database-free command in the
+[backend test guide](../../backend/README.md#tests) for fast backend feedback
+and `npm test --prefix frontend` for frontend unit and component tests. The
+disposable pipeline command above can also run without Chrome for focused
+cross-service testing.
+
+## Complete regression pass
+
+- Run Python unit discovery and `npm test --prefix frontend`.
+- Run the [serial backend suite against disposable MariaDB](../../backend/README.md#tests).
+  It is required for a complete pass and already includes the database-free
+  backend tests. The Python pipeline no longer invokes
+  `section-activity.test.cjs`, `email-schema.test.cjs`, or `auth.test.cjs`.
+  The serial suite covers their migration, initializer, and session regressions.
+- Run the pipeline once with `RUN_BROWSER_TESTS=1`. This includes the ordinary
+  pipeline scenarios and the Chrome checks.
+- Run local database provisioning with
+  `python3 -B tests/integration/test_local_email_initialization.py` and the
+  email verification browser suite with
+  `python3 -B tests/integration/test_email_verification_browser.py`.
+- Run live TLS verification separately when the documented disposable TLS
+  fixture is available. See the [backend test guide](../../backend/README.md#tests)
+  for the required CA and host settings.
 
 ## Deployment network and TLS
 
