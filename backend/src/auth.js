@@ -58,7 +58,7 @@ module.exports = async function createAuth(pool, { emailDeliveryReady = async ()
     }
   } };
   const store = new MySQLStore({ createDatabaseTable: false, endConnectionOnClose: false, clearExpired: false,
-    expiration: 30 * 60 * 1000, checkExpirationInterval: 15 * 60 * 1000 }, sessionConnection);
+    expiration: 30 * 60 * 1000 }, sessionConnection);
   await store.onReady();
   // Catch cleanup errors so a database outage cannot cause an unhandled rejection.
   const cleanup = setInterval(() => {

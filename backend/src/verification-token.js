@@ -12,10 +12,14 @@ function decodeBase64url(value, bytes) {
   return decoded.length === bytes && decoded.toString('base64url') === value ? decoded : null;
 }
 
-function readVerificationKey(env = process.env) {
+function readEmailEnabled(env = process.env) {
   const enabled = env.EMAIL_ENABLED ?? 'false';
-  if (enabled === 'false') return null;
-  if (enabled !== 'true') throw new Error('EMAIL_ENABLED must be true or false.');
+  if (enabled !== 'true' && enabled !== 'false') throw new Error('EMAIL_ENABLED must be true or false.');
+  return enabled === 'true';
+}
+
+function readVerificationKey(env = process.env) {
+  if (!readEmailEnabled(env)) return null;
 
   const key = env.EMAIL_TOKEN_ENCRYPTION_KEY;
   if (typeof key !== 'string' || key.length !== 64 || /[^0-9a-f]/i.test(key)) {
@@ -75,6 +79,6 @@ function decryptVerificationToken(key, payload, userId, dedupeKey) {
 }
 
 module.exports = {
-  readVerificationKey, generateVerificationToken, digestVerificationToken, verificationJobKey,
+  readEmailEnabled, readVerificationKey, generateVerificationToken, digestVerificationToken, verificationJobKey,
   encryptVerificationToken, decryptVerificationToken,
 };

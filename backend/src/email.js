@@ -1,11 +1,10 @@
 const { isIP } = require('node:net');
 const nodemailer = require('nodemailer');
 const { isHostname, isMailbox } = require('./mailbox');
+const { readEmailEnabled } = require('./verification-token');
 
 function readConfig(env) {
-  const enabled = env.EMAIL_ENABLED ?? 'false';
-  if (enabled === 'false') return { enabled: false };
-  if (enabled !== 'true') throw new Error('EMAIL_ENABLED must be true or false.');
+  if (!readEmailEnabled(env)) return { enabled: false };
 
   const { EMAIL_FROM: from, SMTP_HOST: host, SMTP_PORT: port, SMTP_TLS_MODE: mode,
     SMTP_USER: user, SMTP_PASSWORD: pass } = env;
