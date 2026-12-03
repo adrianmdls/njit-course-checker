@@ -16,12 +16,11 @@ FIXTURES = json.loads((ROOT / 'tests/fixtures/banner-snapshots.json').read_text(
 class ParserTests(unittest.TestCase):
     def test_valid_snapshot_preserves_crn_and_over_enrollment(self):
         sections = parse_all_sections(FIXTURES['valid'])
-        self.assertEqual(len(sections), 1)
-        self.assertEqual(sections[0]['crn'], '01234')
-        self.assertEqual(sections[0]['max_enrollment'], 30)
-        self.assertEqual(sections[0]['current_enrollment'], 31)
-        self.assertEqual(sections[0]['seats_remaining'], -1)
-        self.assertEqual(sections[0]['section'], 'H01')
+        self.assertEqual(sections, [{
+            'course': 'DS 644', 'title': 'DS 644 - Introduction to Big Data',
+            'crn': '01234', 'section': 'H01', 'status': 'OPEN',
+            'max_enrollment': 30, 'current_enrollment': 31,
+        }])
 
     def test_explicit_empty_list(self):
         self.assertEqual(parse_all_sections(FIXTURES['empty']), [])

@@ -148,7 +148,7 @@ class ScheduledChecker:
 
     def watched_pairs(self):
         return sorted({(target["subject"], target["term"])
-                       for target in get_monitoring_targets(watched_only=True)
+                       for target in get_monitoring_targets()
                        if target["subject"] in self.departments and target["term"] in self.terms})
 
     def regular_has_priority(self):

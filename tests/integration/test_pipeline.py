@@ -272,8 +272,7 @@ class PipelineTests(unittest.TestCase):
     def test_watched_targets_deduplicate_and_demote(self):
         def assert_targets(pairs):
             expected = {"targets": [{"subject": subject, "term": term} for subject, term in pairs]}
-            for watched_only in (False, True):
-                self.assertEqual(self.probe("targets", watched_only=watched_only), expected)
+            self.assertEqual(self.probe("targets"), expected)
 
         self.assertEqual(self.probe("submit", subject="CS", term="202790", section_count=1)["sections"], 1)
         self.sql("INSERT INTO Sections (subject,term,crn) VALUES ('ECE','202795','98765')")
@@ -383,8 +382,7 @@ class PipelineTests(unittest.TestCase):
     def test_invalid_credentials_reject_get_and_post_without_writes(self):
         self.seed_watchlists()
         before = self.snapshot()
-        for mode, options in (("targets", {}), ("targets", {"watched_only": True}),
-                              ("submit", {"subject": "IT", "term": "202795"})):
+        for mode, options in (("targets", {}), ("submit", {"subject": "IT", "term": "202795"})):
             result = self.probe(mode, invalid_token=True, **options)
             self.assertIn("HTTP 401", result["error"])
         self.assertEqual(self.snapshot(), before)

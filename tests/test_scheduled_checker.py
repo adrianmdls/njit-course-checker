@@ -47,7 +47,7 @@ class ScheduledCheckerTests(unittest.TestCase):
         self.path = Path(self.directory.name) / 'rotation.json'
         self.clock = FakeClock()
         self.watched = []
-        self.targets = patch.object(checker, 'get_monitoring_targets', side_effect=lambda **kw: list(self.watched)).start()
+        self.targets = patch.object(checker, 'get_monitoring_targets', side_effect=lambda: list(self.watched)).start()
         self.fetch = patch.object(checker, 'get_sections', return_value=[]).start()
         self.submit = patch.object(checker, 'submit_department_snapshot', return_value=COUNTS).start()
         self.addCleanup(patch.stopall)
@@ -98,7 +98,7 @@ class ScheduledCheckerTests(unittest.TestCase):
         self.assertEqual(starts, [('CS', TERMS[0], 0), ('CS', TERMS[1], 7)])
         self.assertEqual(self.scheduler.cursor.next_subject, 'IT')
         self.assertEqual(self.submit.call_count, 2)
-        self.targets.assert_called_with(watched_only=True)
+        self.targets.assert_called_with()
 
     def test_no_watches_skip_priority_work_and_leave_regular_rotation_enabled(self):
         self.at(300)

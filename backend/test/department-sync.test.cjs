@@ -102,24 +102,26 @@ test('validation diagnostics identify only fixed fields, row indexes and reason 
   } finally { await api.close(); }
 });
 
-test('both target queries return distinct watched pairs and reject invalid parameters before SQL', async () => {
+test('targets use ordered distinct SQL rows and accept the legacy query', async () => {
   const calls = [];
+  const targets = [{ subject: 'CS', term: '202710' }, { subject: 'CS', term: '202795' }];
   const api = await serve({ async execute(sql) {
     calls.push(sql);
-    return [[{ subject: 'CS', term: '202710' }, { subject: 'CS', term: '202710' }]];
+    return [targets];
   } });
   try {
     for (const query of ['', '?watched_only=true']) {
       const response = await api.get({}, query);
       assert.equal(response.status, 200);
-      assert.deepEqual(await response.json(), { targets: [{ subject: 'CS', term: '202710' }] });
+      assert.deepEqual(await response.json(), { targets });
     }
-    assert.match(calls[0], /INNER JOIN Watchlists/);
-    const before = calls.length;
+    assert.equal(calls.length, 2);
+    assert.match(calls[0], /SELECT DISTINCT s\.subject, s\.term[\s\S]+INNER JOIN Watchlists[\s\S]+ORDER BY s\.subject, s\.term/);
+    assert.equal(calls[1], calls[0]);
     for (const query of ['?watched_only=false', '?watched_only=true&watched_only=true', '?unexpected=1']) {
       assert.equal((await api.get({}, query)).status, 400);
     }
-    assert.equal(calls.length, before);
+    assert.equal(calls.length, 2, 'invalid parameters are rejected before SQL');
   } finally { await api.close(); }
 });
 
@@ -251,17 +253,13 @@ test('MariaDB upserts, watchlists, rollback, idempotency, Winter terms and locki
         assert.equal(course.title, expected, title);
       }
       await pool.execute('INSERT INTO Sections (subject,term,crn) VALUES (?,?,?)', ['ECE', '202795', '98765']);
-      for (const query of ['', '?watched_only=true']) {
-        const targets = await api.get({}, query);
-        assert.equal(targets.status, 200);
-        assert.deepEqual(await targets.json(), { targets: [
-          { subject: 'CS', term: '202710' },
-        ] }, 'unwatched catalog and unlinked sections are excluded');
-      }
+      const targets = await api.get();
+      assert.equal(targets.status, 200);
+      assert.deepEqual(await targets.json(), { targets: [
+        { subject: 'CS', term: '202710' },
+      ] }, 'unwatched catalog and unlinked sections are excluded');
       await pool.execute('DELETE FROM Watchlists WHERE user_id = ?', [1]);
-      for (const query of ['', '?watched_only=true']) {
-        assert.deepEqual(await (await api.get({}, query)).json(), { targets: [] }, 'the last watch removal demotes the pair');
-      }
+      assert.deepEqual(await (await api.get()).json(), { targets: [] }, 'the last watch removal demotes the pair');
       // Only this disposable database receives experimental compatibility columns.
       await pool.query(`ALTER TABLE DepartmentSyncs
         ADD COLUMN last_refresh_status ENUM('success','error') DEFAULT NULL,

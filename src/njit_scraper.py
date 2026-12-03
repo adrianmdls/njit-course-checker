@@ -121,11 +121,7 @@ def parse_all_sections(data):
                 maximum, enrolled = int(cells[6]), int(cells[7])
                 results.append({
                     "course": course, "title": title, "crn": cells[1], "section": cells[0],
-                    "days": cells[2], "meeting_time": cells[3], "location": cells[4],
                     "status": status, "max_enrollment": maximum, "current_enrollment": enrolled,
-                    "seats_remaining": maximum - enrolled, "instructor": cells[8],
-                    "delivery_mode": cells[9], "credits": cells[10], "info": cells[11],
-                    "comments": cells[12],
                 })
             if len(results) == before:
                 raise BannerValidationError("SECTIONS_TABLE", "missing_section_rows")

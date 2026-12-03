@@ -141,9 +141,9 @@ def submit_department_snapshot(subject, term, sections):
     })
 
 
-def get_monitoring_targets(watched_only=False):
-    """Retrieve distinct watched subject/term pairs using either supported URL."""
-    result = _request("GET", "/api/internal/sync/targets" + ("?watched_only=true" if watched_only else ""))
+def get_monitoring_targets():
+    """Retrieve distinct watched subject/term pairs."""
+    result = _request("GET", "/api/internal/sync/targets")
     try:
         targets = result["targets"]
         if not isinstance(targets, list) or any(

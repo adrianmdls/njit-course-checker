@@ -115,7 +115,7 @@ def run(options):
                     results.append({"status": response.status_code, "body": response.json()})
                 return results
         if mode == "targets":
-            return {"targets": get_monitoring_targets(watched_only=options.get("watched_only", False))}
+            return {"targets": get_monitoring_targets()}
         if mode == "submit":
             data = (FIXTURES[options["banner_fixture"]] if "banner_fixture" in options else
                     banner(options["subject"], options.get("status", "OPEN"), options.get("enrolled", 20),

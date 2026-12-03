@@ -121,12 +121,13 @@ Express compares token digests with a timing-safe check before parsing JSON or
 querying MariaDB. Keep the token private, separate from session credentials,
 and out of browser code and logs. Both routes require HTTPS in production.
 
-Both `/api/internal/sync/targets` and `/api/internal/sync/targets?watched_only=true`
-return the same distinct watched department/term pairs, sorted by subject and
-term. Watches on inactive and unlinked sections count. An empty watchlist
-across all users yields `{"targets":[]}`. Other query values, repeated parameters,
-and unknown keys return `400`. The Python checker filters the pairs against its
-configured terms and department list and handles regular rotation separately.
+`GET /api/internal/sync/targets` returns distinct watched department/term pairs,
+sorted by subject and term. Watches on inactive and unlinked sections count.
+An empty watchlist across all users yields `{"targets":[]}`. Older checkers can
+still send `?watched_only=true` and receive the same result. Other query values,
+repeated parameters, and unknown keys return `400`. The Python checker filters
+the pairs against its configured terms and department list and handles regular
+rotation separately.
 
 The ingestion route takes JSON up to 5 MiB and up to 10,000 sections. Nginx has
 the same ingestion limit and keeps its 1 MiB limit for other routes.

@@ -155,14 +155,10 @@ module.exports = function createDepartmentSync(pool, token = process.env.CHECKER
         (req.query.watched_only !== undefined && req.query.watched_only !== 'true')) {
       return res.status(400).json({ error: 'Invalid targets parameters' });
     }
-    const [watched] = await pool.execute(`SELECT DISTINCT s.subject, s.term
+    const [targets] = await pool.execute(`SELECT DISTINCT s.subject, s.term
       FROM Sections s INNER JOIN Watchlists w ON w.section_id = s.id
       ORDER BY s.subject, s.term`);
-    const targets = new Map();
-    for (const { subject, term } of watched) {
-      targets.set(`${subject}:${term}`, { subject, term });
-    }
-    res.json({ targets: [...targets.values()] });
+    res.json({ targets });
   });
   router.post('/department', (req, res, next) => {
     if (!req.is('application/json')) return res.status(415).json({ error: 'JSON required' });
