@@ -125,13 +125,27 @@ async function validateMigrationConstraints(execute, foldTableNames) {
   }
 }
 
+async function requireWritableDatabase(execute) {
+  // MariaDB 12.3 returns a mode name for global read_only instead of a number.
+  const [[{ writable, foldTableNames }]] = await execute(`SELECT
+    (CAST(@@global.read_only AS CHAR) IN ('0', 'OFF') AND NOT @@session.tx_read_only) AS writable,
+    @@lower_case_table_names <> 0 AS foldTableNames`);
+  if (!writable) throw new DatabaseReadinessError('MariaDB is read-only. Configure the backend to use the writable database.');
+  return foldTableNames;
+}
+
+async function validateRuntimeDatabase(pool) {
+  const execute = sql => pool.query({ sql, timeout: 3000 });
+  const { Users, sessions, Courses, Sections } = appReads;
+  await validateAccess(execute, { Users, sessions, Courses, Sections }, []);
+  await requireWritableDatabase(execute);
+}
+
 async function validateApplicationDatabase(pool, enabled) {
   const execute = sql => pool.query({ sql, timeout: 3000 });
   await validateAccess(execute, appReads, enabled ? [...appWrites, ...enabledWrites] : appWrites);
   try {
-    const [[{ writable, foldTableNames }]] = await execute(`SELECT NOT (@@global.read_only OR @@session.tx_read_only) AS writable,
-      @@lower_case_table_names <> 0 AS foldTableNames`);
-    if (!writable) throw new DatabaseReadinessError('MariaDB is read-only. Configure the backend to use the writable database.');
+    const foldTableNames = await requireWritableDatabase(execute);
     const [[{ tables }]] = await execute(`SELECT COUNT(*) AS tables FROM information_schema.TABLES
       WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME IN (${Object.keys(appReads).map(name => `'${name}'`).join(', ')})
         AND ENGINE = 'InnoDB'`);
@@ -160,4 +174,4 @@ async function validateWorkerDatabase(execute) {
   await validateAccess(execute, workerReads, workerWrites);
 }
 
-module.exports = { DatabaseReadinessError, validateApplicationDatabase, validateWorkerDatabase };
+module.exports = { DatabaseReadinessError, validateApplicationDatabase, validateRuntimeDatabase, validateWorkerDatabase };

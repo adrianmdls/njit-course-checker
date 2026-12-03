@@ -242,12 +242,18 @@ try {
   await reloadDashboard()
   console.log('PASS: actual backend restart preserved the browser cookie, account and session row')
 
+  const ready = { status: 200, body: { status: 'ready', database: 'ready', email: 'disabled' } }
+  assert.deepEqual(await request('/api/ready'), ready)
   const dbStarted = inspectStack().db.State.StartedAt
   try {
     ownedCommand('stop', 'db')
     assert.equal(inspectStack().db.State.Running, false)
     assert.deepEqual(await auth('me'), { status: 503, body: { error: 'Service temporarily unavailable' } })
     assert.deepEqual(await request('/api/health'), { status: 503, body: { status: 'error', database: 'unavailable' } })
+    await waitFor(async () => (await request('/api/ready')).status === 503, 'readiness during the outage', 25000)
+    assert.deepEqual(await request('/api/ready'), {
+      status: 503, body: { status: 'unavailable', database: 'unavailable', email: 'disabled' },
+    })
   } finally {
     ownedCommand('start', '--wait', '--wait-timeout', '60', 'db')
     await waitForHealth()
@@ -255,6 +261,8 @@ try {
   const recovered = inspectStack()
   assert.ok(recovered.db.State.Running && recovered.db.State.StartedAt !== dbStarted)
   assert.equal(recovered.backend.State.StartedAt, backendStarted)
+  await waitFor(async () => (await request('/api/ready')).status === 200, 'readiness after database recovery', 25000)
+  assert.deepEqual(await request('/api/ready'), ready)
   await assertSession()
   console.log('PASS: actual MariaDB stop/start returned safe 503 responses and recovered the same session')
 

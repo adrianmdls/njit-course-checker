@@ -10,7 +10,7 @@ See the [root README](../README.md#quick-start) to start the stack.
 | Method | Path | Request or result |
 |---|---|---|
 | GET | `/api/health` | Runs `SELECT 1`. Returns `200` when connected or `503` on failure. |
-| GET | `/api/ready` | Deployment readiness. Returns `200` when application database checks pass and the enabled worker is ready, or `503` with a coarse database and email status. |
+| GET | `/api/ready` | Runtime readiness. Returns `200` when core database reads and the writable-mode check pass and the enabled worker is ready, or `503` with a coarse database and email status. |
 | POST | `/api/auth/register` | JSON with `username`, `email`, and `password`. Returns `201` with `message` and the boolean `verification_email_queued`. |
 | POST | `/api/auth/login` | JSON with `identifier` (username or email) and `password`. Returns the user and a session cookie on success or `401` for invalid credentials. |
 | GET | `/api/auth/me` | Returns the session user or `401` for a missing or expired session. |
@@ -314,30 +314,32 @@ reminder that availability may change.
 
 ### Database startup and readiness
 
-Express validates the application schema and account before opening its HTTP
-listener. The probes check writable mode, columns, InnoDB tables, key constraints, and required
-write privileges using `EXPLAIN` without executing writes. Migration 06 includes
-schema used by department sync and watchlists even when delivery is disabled.
-With email enabled, the probes also require the verification and outbox writes.
-If startup fails, check the named table or operation in the backend log and
-repair the migration or restore the documented grants as a database operator.
-The backend does not apply migrations or grant permissions.
+Provision the schema and account grants before starting Express. Use the
+[database and migration instructions](#database-and-migrations) for the
+deployment's initialization or upgrade path.
 
-MariaDB 10.11 can filter constraint rows out of `information_schema.TABLE_CONSTRAINTS`
-for the scoped application account. Runtime readiness uses `SHOW CREATE TABLE`
-with the existing grants to check the named migration 06 `CHECK` constraints
-and both email tables' `user_id` foreign keys to `Users.id` with `ON DELETE CASCADE`.
-These are targeted readiness checks. Use a privileged check of the full table
-definitions when reviewing a migration or comparing an upgraded schema with a
-trusted fresh schema.
+At startup, Express validates columns, writable mode, InnoDB tables, unique keys,
+and required read and write access before initializing auth and opening its HTTP
+listener. The write probes use `EXPLAIN` without executing writes. Startup uses
+`SHOW CREATE TABLE` to verify named migration 06 `CHECK` constraints and the user
+foreign keys with `ON DELETE CASCADE` on `Watchlists` and both email tables.
+Department sync and watchlists need the migration even when delivery is disabled.
+With email enabled, startup also checks verification and outbox insertion access.
 
-`/api/health` remains the Compose liveness check. `/api/ready` rechecks the
-database and reports enabled email as unavailable if the worker cannot be
-reached or reports an unhealthy state. A delivery outage leaves the app
-available for sign-in, existing verification links, and queueing new requests.
-Registration and the verification page show delay guidance while delivery
-is unavailable. Readiness caches database results for 10 seconds and worker
-results for five seconds.
+`/api/health` runs `SELECT 1` for database connectivity. Compose and ECS use this
+endpoint for container health. `/api/ready` runs zero-row reads against `Users`,
+`sessions`, `Courses`, and `Sections`, and checks whether MariaDB is writable.
+It can report ready after startup even if other columns, write grants, engines,
+keys, or constraints have changed. To investigate drift, review the named table
+or operation in the backend startup log. Use `SHOW CREATE TABLE` and `SHOW GRANTS`
+with an appropriate database account to compare against the provisioned schema
+and grants.
+
+Runtime readiness reports enabled email as unavailable if the worker cannot be
+reached or reports an unhealthy state. A delivery outage leaves the app available
+for sign-in, existing verification links, and queueing new requests. Registration
+and the verification page show delay guidance during the outage. Readiness
+caches database results for 10 seconds and worker results for five seconds.
 
 ### Email worker
 

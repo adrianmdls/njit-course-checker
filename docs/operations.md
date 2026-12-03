@@ -66,13 +66,19 @@ curl --fail-with-body http://localhost:8080/api/ready
 tail -f data/checker.log
 ```
 
-A healthy response means Express can query MariaDB. Check `data/checker.log`
+`/api/health` confirms that Express can query MariaDB. Check `data/checker.log`
 after a scheduled slot to see whether the checker has fetched and saved sections.
 Use `docker compose logs checker` if the checker fails before its log is available.
 
-Deployment readiness also checks the application schema, grants, and enabled
-email delivery. If `/api/ready` reports email unavailable while the database
-is ready, check the worker health and logs. The commands below use Mailpit.
+`/api/ready` checks reads from `Users`, `sessions`, `Courses`, and `Sections`,
+MariaDB writable mode, and enabled email delivery. Schema and required grant
+validation run at startup. Runtime readiness can stay green after other schema
+or grant changes. If you suspect drift, check `docker compose logs backend` for
+startup diagnostics and inspect the affected tables and app account with
+`SHOW CREATE TABLE` and `SHOW GRANTS` as a database operator.
+
+If `/api/ready` reports email unavailable while the database is ready, check the
+worker health and logs. The commands below use Mailpit.
 For external SMTP, use its Compose files and profile with the same `ps` and
 `exec` arguments.
 

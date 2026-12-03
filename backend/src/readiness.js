@@ -1,4 +1,4 @@
-const { validateApplicationDatabase } = require('./db-readiness');
+const { validateApplicationDatabase, validateRuntimeDatabase } = require('./db-readiness');
 
 function cacheCheck(check, ttl) {
   let result, expires = 0, pending;
@@ -26,9 +26,9 @@ function workerHealthUrl(env) {
 function createReadiness(pool, env = process.env) {
   const emailEnabled = env.EMAIL_ENABLED === 'true';
   const url = emailEnabled ? workerHealthUrl(env) : null;
-  const checkDatabase = () => validateApplicationDatabase(pool, emailEnabled);
+  const checkStartupDatabase = () => validateApplicationDatabase(pool, emailEnabled);
   const databaseReady = cacheCheck(async () => {
-    await checkDatabase();
+    await validateRuntimeDatabase(pool);
     return true;
   }, 10000);
   const emailDeliveryReady = emailEnabled ? cacheCheck(async () => {
@@ -41,7 +41,7 @@ function createReadiness(pool, env = process.env) {
   }, 5000) : async () => true;
 
   return {
-    checkDatabase, emailDeliveryReady,
+    checkStartupDatabase, emailDeliveryReady,
     async snapshot() {
       const [database, email] = await Promise.all([databaseReady(), emailDeliveryReady()]);
       return {

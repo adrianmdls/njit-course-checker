@@ -8,7 +8,7 @@ const createReadiness = require('./readiness');
 async function main() {
   const pool = require('./db');
   const readiness = createReadiness(pool);
-  await readiness.checkDatabase();
+  await readiness.checkStartupDatabase();
   const app = express();
   app.disable('x-powered-by');
   // Exactly one trusted hop: Nginx. Backend has no published host port.

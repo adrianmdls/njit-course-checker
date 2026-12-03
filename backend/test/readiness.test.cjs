@@ -16,6 +16,50 @@ test('worker health URL accepts an internal service URL and rejects invalid conf
   }
 });
 
+test('runtime readiness shares five bounded queries and recovers after cached failures', async t => {
+  let now = 0;
+  let connected = true;
+  let writable = 1;
+  t.mock.method(performance, 'now', () => now);
+  const gate = Promise.withResolvers();
+  const queries = [];
+  const readiness = createReadiness({ async query({ sql, timeout }) {
+    assert.equal(timeout, 3000);
+    queries.push(sql);
+    await gate.promise;
+    if (!connected) throw Object.assign(new Error('Connection refused'), { code: 'ECONNREFUSED' });
+    return [[{ writable }]];
+  } }, { EMAIL_ENABLED: 'false' });
+  const ready = { status: 'ready', database: 'ready', email: 'disabled' };
+  const unavailable = { status: 'unavailable', database: 'unavailable', email: 'disabled' };
+  const first = readiness.snapshot();
+  const second = readiness.snapshot();
+  assert.equal(queries.length, 1);
+  gate.resolve();
+  assert.deepEqual(await Promise.all([first, second]), [ready, ready]);
+  assert.deepEqual(queries.slice(0, 4).map(sql => /^SELECT .+ FROM (\w+) LIMIT 0$/.exec(sql)?.[1]),
+    ['Users', 'sessions', 'Courses', 'Sections']);
+  assert.match(queries[4], /@@global\.read_only.+@@session\.tx_read_only/s);
+  now = 9999;
+  assert.deepEqual(await readiness.snapshot(), ready);
+  assert.equal(queries.length, 5);
+
+  now = 10000;
+  connected = false;
+  assert.deepEqual(await readiness.snapshot(), unavailable);
+  connected = true;
+  assert.deepEqual(await readiness.snapshot(), unavailable);
+  assert.equal(queries.length, 6);
+  now += 10000;
+  writable = 0;
+  assert.deepEqual(await readiness.snapshot(), unavailable);
+  assert.equal(queries.length, 11);
+  now += 10000;
+  writable = 1;
+  assert.deepEqual(await readiness.snapshot(), ready);
+  assert.equal(queries.length, 16);
+});
+
 test('MariaDB readiness rejects missing and partial migrations and verifies application and worker grants', {
   skip: !process.env.TEST_DB_PORT && 'Set TEST_DB_PORT to a disposable MariaDB server only', timeout: 30000,
 }, async t => {
@@ -60,9 +104,12 @@ test('MariaDB readiness rejects missing and partial migrations and verifies appl
     await assert.rejects(validate(root), /SELECT on Watchlists.*migration 06/);
     await root.query(rest.join(';'));
     await validate(root);
-    const readOnly = { query: options => options.sql.includes('@@global.read_only')
-      ? Promise.resolve([[{ writable: 0 }]]) : root.query(options) };
-    await assert.rejects(validate(readOnly), /MariaDB is read-only/);
+    // Evaluate both MariaDB representations without changing the fixture server's global mode.
+    for (const [mode, expected] of [['0', 'ready'], ['1', 'unavailable'], ["'OFF'", 'ready'], ["'ON'", 'unavailable']]) {
+      const pool = { query: ({ sql, timeout }) => root.query({ sql: sql.replace('@@global.read_only', mode), timeout }) };
+      assert.equal((await createReadiness(pool, {}).snapshot()).database, expected, mode);
+      if (expected === 'unavailable') await assert.rejects(validate(pool), /MariaDB is read-only/);
+    }
     await root.query('ALTER TABLE EmailOutbox DROP INDEX uq_email_outbox_dedupe');
     await assert.rejects(validate(root), /Missing required unique key on EmailOutbox/);
     await root.query('ALTER TABLE EmailOutbox ADD UNIQUE KEY uq_email_outbox_dedupe (dedupe_key)');
@@ -77,7 +124,10 @@ test('MariaDB readiness rejects missing and partial migrations and verifies appl
     await validate(app);
     for (const [grant, action] of [['UPDATE (password_hash)', 'UPDATE'], ['DELETE', 'DELETE FROM']]) {
       await admin.query(`REVOKE ${grant} ON ${database}.Users FROM '${appUser}'@'%'`);
-      try { await assert.rejects(validateApplicationDatabase(app, false), new RegExp(`Database access denied for ${action} Users`)); }
+      try {
+        assert.equal((await createReadiness(app, {}).snapshot()).database, 'ready');
+        await assert.rejects(validateApplicationDatabase(app, false), new RegExp(`Database access denied for ${action} Users`));
+      }
       finally { await admin.query(`GRANT ${grant} ON ${database}.Users TO '${appUser}'@'%'`); }
     }
     await admin.query(`REVOKE UPDATE (email) ON ${database}.Users FROM '${appUser}'@'%'`);
@@ -92,6 +142,15 @@ test('MariaDB readiness rejects missing and partial migrations and verifies appl
       const [[{ total }]] = await root.query(`SELECT COUNT(*) AS total FROM ${table}`);
       assert.equal(total, 0);
     }
+  });
+
+  await t.test('runtime readiness detects revoked reads on each checked table', async () => {
+    for (const table of ['Users', 'sessions', 'Courses', 'Sections']) {
+      await admin.query(`REVOKE SELECT ON ${database}.${table} FROM '${appUser}'@'%'`);
+      try { assert.equal((await createReadiness(app, {}).snapshot()).database, 'unavailable', table); }
+      finally { await admin.query(`GRANT SELECT ON ${database}.${table} TO '${appUser}'@'%'`); }
+    }
+    assert.equal((await createReadiness(app, {}).snapshot()).database, 'ready');
   });
 
   await t.test('scoped accounts reject missing and incompatible migration constraints under either email setting', async () => {
