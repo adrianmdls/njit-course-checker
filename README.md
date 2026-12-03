@@ -57,7 +57,7 @@ reach Banner.
    [term code table](docs/operations.md#banner-term-codes). Keep the template's
    HTTP settings for local development. Production requires HTTPS.
 
-3. Build and start the stack.
+3. Build and start the stack with the template's `EMAIL_ENABLED=false`.
 
    ```sh
    docker compose up -d --build --wait
@@ -73,8 +73,10 @@ Keep the MariaDB volume and the checker's `data/` directory. See
 [Operations](docs/operations.md) for service commands, logs, and troubleshooting.
 
 To enable email on a fresh volume, set the email variables before starting
-Compose with the `email` profile. MariaDB provisions the worker account during
-initialization. Existing volumes use a manual migration and provisioning step.
+Compose. For local Mailpit, pass `--profile email --profile mailpit`. For
+external SMTP, load the SMTP override and use the `email` profile. MariaDB
+provisions the worker account during initialization. Existing volumes use a
+manual migration and provisioning step.
 See the [local email setup](backend/README.md#run-email-locally) and [upgrade instructions](backend/README.md#upgrade-an-existing-local-database).
 
 The final milestone deployment must set `EMAIL_ENABLED=true` and run the email

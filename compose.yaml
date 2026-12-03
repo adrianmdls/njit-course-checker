@@ -36,7 +36,6 @@ services:
     depends_on:
       backend:
         condition: service_healthy
-    container_name: njit-frontend
     restart: unless-stopped
 
     ports:
@@ -48,7 +47,6 @@ services:
 
   checker:
     build: .
-    container_name: njit-course-checker
     restart: unless-stopped
 
     depends_on:
@@ -101,6 +99,7 @@ services:
       start_period: 15s
 
   mailpit:
+    profiles: [mailpit]
     image: axllent/mailpit:v1.34.0
     networks: [email, mailpit-ui]
     ports:
@@ -108,7 +107,6 @@ services:
 
   db:
     image: mariadb:lts
-    container_name: njit-db
     restart: unless-stopped
     networks: [default, email-db]
     entrypoint:

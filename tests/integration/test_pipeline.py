@@ -84,20 +84,36 @@ def run_browser(command, identity, *, timeout, terminate_grace=2):
 
 class ApplicationComposeEmailTests(unittest.TestCase):
     @staticmethod
-    def render(*options, smtp=None):
+    def render(*options, email_enabled="true", smtp=None):
         env = dict(PATH=os.environ["PATH"], DB_PASSWORD="fixture-only-db",
                    DB_ROOT_PASSWORD="fixture-only-root", SESSION_SECRET="fixture-only-session-secret",
-                   CHECKER_TERMS='["202710"]', EMAIL_ENABLED="true",
+                   CHECKER_TERMS='["202710"]', EMAIL_ENABLED=email_enabled,
                    EMAIL_TOKEN_ENCRYPTION_KEY="b" * 64, EMAIL_WORKER_DB_PASSWORD="c" * 64)
         result = subprocess.run(
             ["docker", "compose", "--env-file", os.devnull, "-f", str(ROOT / "compose.yaml"),
-             "--profile", "email", *options, "config", "--format", "json"],
+             *options, "config", "--format", "json"],
             env={**env, **(smtp or {})}, check=True, capture_output=True, text=True, timeout=30,
         )
         return json.loads(result.stdout)
 
     def test_mailpit_and_external_smtp_topologies(self):
-        local = self.render()
+        core = {"backend", "checker", "db", "frontend"}
+        disabled = self.render(email_enabled="false")
+        self.assertEqual(set(disabled["services"]), core)
+        self.assertEqual(disabled["services"]["backend"]["environment"]["EMAIL_ENABLED"], "false")
+
+        local = self.render("--profile", "email", "--profile", "mailpit")
+        self.assertEqual(set(local["services"]), core | {"email-worker", "mailpit"})
+        for service in local["services"].values():
+            self.assertNotIn("container_name", service)
+        database = local["services"]["db"]
+        self.assertEqual([(port["host_ip"], port["published"], port["target"]) for port in database["ports"]],
+                         [("127.0.0.1", "3307", 3306)])
+        self.assertEqual([(mount["type"], mount["source"]) for mount in database["volumes"]
+                          if mount["target"] == "/var/lib/mysql"], [("volume", "mariadb_data")])
+        self.assertEqual(disabled["services"]["db"]["volumes"], database["volumes"])
+        self.assertEqual(disabled["volumes"], local["volumes"])
+
         local_worker = local["services"]["email-worker"]
         local_smtp = {"EMAIL_FROM": "course-checker@example.invalid", "SMTP_HOST": "mailpit",
                       "SMTP_PORT": "1025", "SMTP_TLS_MODE": "none", "SMTP_USER": "", "SMTP_PASSWORD": ""}
@@ -114,7 +130,8 @@ class ApplicationComposeEmailTests(unittest.TestCase):
         self.assertEqual(local_worker["depends_on"]["db"]["condition"], "service_healthy")
         self.assertEqual(local_worker["environment"]["DB_USER"], "njit_email_worker")
         self.assertFalse(local_worker.get("ports"))
-        self.assertIn("mailpit", local["services"])
+        self.assertEqual(local["services"]["mailpit"]["profiles"], ["mailpit"])
+        self.assertNotIn("mailpit", local_worker["depends_on"])
         self.assertEqual({key: local_worker["environment"][key] for key in local_smtp}, local_smtp)
         for name, service in local["services"].items():
             if name != "email-worker":
@@ -127,7 +144,7 @@ class ApplicationComposeEmailTests(unittest.TestCase):
                 smtp = {"EMAIL_FROM": "fixture@example.invalid", "SMTP_HOST": host,
                         "SMTP_PORT": "587", "SMTP_TLS_MODE": "starttls",
                         "SMTP_USER": user, "SMTP_PASSWORD": "fixture-only-smtp-password"}
-                external = self.render(*override, smtp=smtp)
+                external = self.render(*override, "--profile", "email", smtp=smtp)
                 services = external["services"]
                 worker = services["email-worker"]
                 self.assertEqual(set(services), set(local["services"]) - {"mailpit"})
@@ -139,12 +156,13 @@ class ApplicationComposeEmailTests(unittest.TestCase):
                 self.assertEqual(worker["environment"], {**local_worker["environment"], **smtp})
                 self.assertFalse(worker.get("ports"))
                 self.assertEqual(external["networks"]["email-db"], local["networks"]["email-db"])
+                self.assertEqual(external["volumes"], local["volumes"])
                 bridge = external["networks"]["email-egress"]
                 self.assertEqual(bridge["driver"], "bridge")
                 self.assertFalse(bridge.get("internal"))
 
         optional_mailpit = self.render(*override, "--profile", "mailpit")["services"]["mailpit"]
-        self.assertEqual(optional_mailpit, {**local["services"]["mailpit"], "profiles": ["mailpit"]})
+        self.assertEqual(optional_mailpit, local["services"]["mailpit"])
 
 
 class PipelineTests(unittest.TestCase):
@@ -817,6 +835,7 @@ class PipelineTests(unittest.TestCase):
         env.pop("EMAIL_TOKEN_ENCRYPTION_KEY", None)
         env.pop("EMAIL_WORKER_DB_PASSWORD", None)
         result = subprocess.run(["docker", "compose", "--env-file", os.devnull, "-f", str(ROOT / "compose.yaml"), "--profile", "email",
+                                 "--profile", "mailpit",
                                  "config", "--format", "json"], env=env, check=True,
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, timeout=30)
         config = json.loads(result.stdout)

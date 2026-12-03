@@ -44,7 +44,7 @@ class EmailVerificationBrowserTests(unittest.TestCase):
         project = f"njit-verify-test-{uuid.uuid4().hex[:10]}"
         base = ["docker", "compose", "--env-file", os.devnull, "-p", project,
                 "-f", str(ROOT / "compose.yaml"), "-f", str(COMPOSE.with_name("email-browser-compose.yaml")),
-                "--profile", "email"]
+                "--profile", "email", "--profile", "mailpit"]
         settings = dict(INTEGRATION_HTTP_PORT=str(port), APP_ORIGIN=f"http://localhost:{port}",
                         APP_ENV="development", SESSION_SECRET="disposable-browser-session-secret",
                         DB_ROOT_PASSWORD="fixture-root-password", DB_PASSWORD="integration-only-password",

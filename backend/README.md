@@ -431,8 +431,8 @@ Use the [upgrade instructions](#upgrade-an-existing-local-database) for a volume
 that has already been initialized.
 
 ```sh
-docker compose --profile email up -d --build --wait
-docker compose --profile email logs -f email-worker
+docker compose --profile email --profile mailpit up -d --build --wait
+docker compose --profile email --profile mailpit logs -f email-worker
 open http://127.0.0.1:8025
 ```
 
@@ -441,9 +441,11 @@ Express stays on the app network and receives the shared feature flag and token
 encryption key. Mailpit accepts SMTP at `mailpit:1025`, exposes its inbox on host
 loopback, and keeps relay and forwarding disabled.
 
-To turn delivery off after starting the worker, set `EMAIL_ENABLED=false` and
-rerun the startup command for your current SMTP mode. The disabled worker
-continues cleanup.
+To return to the email-disabled stack, follow the shutdown commands for your
+current mode, set `EMAIL_ENABLED=false`, and start the base stack.
+[Operations](../docs/operations.md#running-the-stack) lists the commands. To
+keep outbox cleanup running with delivery disabled, set `EMAIL_ENABLED=false`
+and rerun the startup command for your current SMTP mode.
 
 Register a test account at `http://localhost:8080` to see **Verify your NJIT
 Course Checker email**. Sample course subject lines are **NJIT course section
@@ -454,8 +456,13 @@ using synthetic data and checks what Mailpit received.
 
 ```sh
 python3 -B tests/integration/test_pipeline.py PipelineTests.test_mailpit_standalone_worker_delivery
+python3 -B tests/integration/test_pipeline.py ApplicationComposeEmailTests
 python3 -B tests/integration/test_local_email_initialization.py
+python3 -B tests/integration/test_email_verification_browser.py
 ```
+
+The browser test requires Node.js 24 or newer and Chrome or Chromium. Set
+`CHROME_BIN` if the browser is outside the default macOS Chrome path.
 
 #### Use external SMTP
 
@@ -480,12 +487,12 @@ verified recipients and the mailbox simulator. [Gmail SMTP settings](https://kno
 docker compose -f compose.yaml -f compose.smtp.yaml --profile email up -d --build --wait
 ```
 
-The override adds the `email-egress` bridge to the worker and leaves Mailpit
-inactive unless the `mailpit` profile is enabled or Mailpit is explicitly
-targeted. The bridge permits general internet connectivity. It applies no SMTP
-destination or port filtering. The worker still reaches MariaDB over `email-db`
-and has no published ports. Only the worker receives SMTP credentials. Keep
-`.env` private and use dummy credentials when sharing rendered Compose config.
+The override adds the `email-egress` bridge to the worker. Mailpit starts with
+the `mailpit` profile or when explicitly targeted. The bridge permits general
+internet connectivity. It applies no SMTP destination or port filtering.
+The worker reaches MariaDB over `email-db` and has no published ports. Only the
+worker receives SMTP credentials. Keep `.env` private and use dummy credentials
+when sharing rendered Compose config.
 
 To check the external connection before starting the worker, run the mailer's
 `verify()` method in a one-off container. It checks DNS, TLS, and authentication
@@ -507,31 +514,40 @@ docker compose -f compose.yaml -f compose.smtp.yaml --profile email \
 
 #### Switch providers
 
-Before switching a shared database, pause the worker and review pending outbox
-jobs. Eligible pending jobs, including scheduled retries, can be delivered by
-the newly configured provider. Jobs queued during the switch follow the same
-rule. Use a fresh disposable database for a delivery smoke test.
+Stop the worker before taking down the stack. It can finish an in-flight SMTP
+delivery during shutdown. Once it stops, review pending outbox jobs before
+starting the new worker. The new provider can deliver eligible pending jobs,
+including scheduled retries and jobs queued during the switch. Use a fresh
+disposable database for a delivery smoke test.
 
-To switch from Mailpit to external SMTP, stop the current worker and Mailpit
-first. Apply the external SMTP values above, then start with the override.
+Use the same Compose project for both modes. Wait for each command to succeed
+before continuing. Plain `down` retains the MariaDB volume. The app is offline
+until the new stack starts, and Mailpit's temporary inbox is cleared at shutdown.
+
+To switch from Mailpit to external SMTP, shut down the Mailpit stack first.
 
 ```sh
-docker compose --profile email stop email-worker mailpit
-# Set the external SMTP values in .env.
+docker compose --profile email --profile mailpit stop email-worker
+# Review pending outbox jobs.
+docker compose --profile email --profile mailpit down
+# Set the external SMTP values in .env and clear conflicting shell overrides.
 docker compose -f compose.yaml -f compose.smtp.yaml --profile email up -d --build --wait
 ```
 
-To switch back, stop the worker using the external Compose configuration.
-Restore `EMAIL_FROM=course-checker@example.invalid`, `SMTP_HOST=mailpit`,
+To switch back, restore `EMAIL_FROM=course-checker@example.invalid`, `SMTP_HOST=mailpit`,
 `SMTP_PORT=1025`, `SMTP_TLS_MODE=none`, empty `SMTP_USER` and `SMTP_PASSWORD`,
-and `APP_ENV=development`. Restart with the base file. The recreated worker
-loses its attachment to `email-egress`.
+and `APP_ENV=development` at the indicated step.
 
 ```sh
 docker compose -f compose.yaml -f compose.smtp.yaml --profile email stop email-worker
+# Review pending outbox jobs.
+docker compose -f compose.yaml -f compose.smtp.yaml --profile email down
 # Restore the Mailpit values in .env and clear any shell overrides for them.
-docker compose --profile email up -d --build --wait
+docker compose --profile email --profile mailpit up -d --build --wait
 ```
+
+For an external-to-external change, use the external stop, down, and startup
+commands with the new provider settings.
 
 #### Upgrade an existing local database
 
@@ -543,16 +559,18 @@ MariaDB skips initialization hooks on existing volumes.
 Back up the database and pause writers. Apply migration 06 once if it is
 missing. If the migration was partly applied, inspect the schema before
 resuming. Then run the worker provisioning hook manually and restart the stack.
+The commands below use Mailpit. If the stack uses external SMTP, use its
+Compose files and profile for the worker stop and final startup.
 
 ```sh
-docker compose --profile email stop checker backend email-worker
+docker compose --profile email --profile mailpit stop checker backend email-worker
 docker compose up -d --wait db
 # Run the next command only if migration 06 has not been applied.
 docker compose exec -T db bash -c \
   'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb --protocol=socket --user=root njit_course_checker' \
   < database/migrations/06-email-outbox.sql
 docker compose exec -T db bash /docker-entrypoint-initdb.d/02-email-worker.sh
-docker compose --profile email up -d --build --wait
+docker compose --profile email --profile mailpit up -d --build --wait
 ```
 
 To reapply the grants on an upgraded volume, run the provisioning command

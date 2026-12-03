@@ -7,21 +7,63 @@ services and CloudWatch logs, see the
 
 ## Running the stack
 
+Use the same Compose project name for every mode. If you use `-p`, pass the
+existing project name on each command. Leave `COMPOSE_PROFILES` and
+`COMPOSE_FILE` unset when using the commands below.
+
+### Email disabled
+
+Set `EMAIL_ENABLED=false`.
+
 ```sh
 docker compose up -d --build --wait
-docker compose ps
-docker compose logs --tail=100 backend db
-tail -f data/checker.log
+docker compose ps -a
+docker compose logs --tail=100
+docker compose down
 ```
 
-Use `docker compose stop` to pause the stack, `docker compose start` to resume it,
-or `docker compose down` to remove its containers and networks while keeping the
-database. Run `docker compose up -d --build --wait` again after changing settings
-in `.env`. A restart reuses the existing container configuration.
+### Local Mailpit
+
+Set `EMAIL_ENABLED=true` and follow the [local email setup](../backend/README.md#run-email-locally).
+
+```sh
+docker compose --profile email --profile mailpit up -d --build --wait
+docker compose --profile email --profile mailpit ps -a
+docker compose --profile email --profile mailpit logs --tail=100
+docker compose --profile email --profile mailpit stop email-worker
+docker compose --profile email --profile mailpit down
+```
+
+### External SMTP
+
+Set `EMAIL_ENABLED=true` and configure the [external provider](../backend/README.md#use-external-smtp).
+
+```sh
+docker compose -f compose.yaml -f compose.smtp.yaml --profile email up -d --build --wait
+docker compose -f compose.yaml -f compose.smtp.yaml --profile email ps -a
+docker compose -f compose.yaml -f compose.smtp.yaml --profile email logs --tail=100
+docker compose -f compose.yaml -f compose.smtp.yaml --profile email stop email-worker
+docker compose -f compose.yaml -f compose.smtp.yaml --profile email down
+```
+
+When changing modes, shut down the outgoing mode before editing the settings
+and starting the new mode. If an older base stack started Mailpit by default,
+use the Mailpit shutdown commands before starting the email-disabled or
+external SMTP mode. See [Switch providers](../backend/README.md#switch-providers)
+for the outbox and worker shutdown steps.
+
+Compose uses project-scoped container names. Use service names such as `db`
+with `docker compose logs` and `docker compose exec`. To pause and resume in the
+same mode, use `stop` and `start` with that mode's files and flags. After
+changing settings in `.env`, run the mode's `up` command. A restart reuses the
+existing container configuration.
+
+### Health and logs
 
 ```sh
 curl -fsS http://localhost:8080/api/health
 curl --fail-with-body http://localhost:8080/api/ready
+tail -f data/checker.log
 ```
 
 A healthy response means Express can query MariaDB. Check `data/checker.log`
@@ -31,11 +73,13 @@ Use `docker compose logs checker` if the checker fails before its log is availab
 Deployment readiness also checks the application schema, grants, and enabled
 email delivery. If `/api/ready` reports email unavailable while the database
 is ready, check the worker health and logs. Pending and failed are aggregate
-outbox counts. A failed job remains counted until retention cleanup.
+outbox counts. A failed job remains counted until retention cleanup. These
+commands use the Mailpit mode. For external SMTP, use its Compose files and
+profile with the same `ps` and `exec` arguments.
 
 ```bash
-docker compose --profile email ps email-worker
-docker compose --profile email exec -T email-worker node -e \
+docker compose --profile email --profile mailpit ps email-worker
+docker compose --profile email --profile mailpit exec -T email-worker node -e \
   "fetch('http://127.0.0.1:3001/health').then(r => r.text()).then(console.log)"
 ```
 

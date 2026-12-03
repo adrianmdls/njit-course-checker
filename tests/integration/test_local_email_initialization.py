@@ -24,9 +24,8 @@ class LocalEmailInitializationTests(unittest.TestCase):
         scratch = tempfile.TemporaryDirectory(prefix="njit-init-test-")
         self.addCleanup(scratch.cleanup)
         overlay = Path(scratch.name) / "compose.fixture.yaml"
-        fixture = f"""services:
+        fixture = """services:
   db:
-    container_name: {project}-db
     ports: !reset []
     healthcheck:
       interval: 1s
