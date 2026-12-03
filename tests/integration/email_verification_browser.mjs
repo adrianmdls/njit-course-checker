@@ -667,6 +667,8 @@ try {
   await secondTab.close()
   console.log('PASS cross-tab account switching and logout, focus revalidation, rejected stale mutation, and delayed watchlist response')
 
+  await waitFor(() => sql("SELECT id FROM EmailOutbox WHERE status = 'pending' LIMIT 1").length === 0,
+    'an empty pending outbox before the SMTP outage')
   deploy('stop', 'mailpit')
   await waitFor(async () => {
     const { status, body } = await request('/api/ready')

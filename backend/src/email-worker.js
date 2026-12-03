@@ -111,7 +111,7 @@ async function runWorker(pool, settings, { signal, pollMs = 5000, log = logEvent
         await cleanup(execute, log);
         nextCleanup = performance.now() + 60000;
       }
-      if (!stop.aborted) await settings.health?.poll(execute);
+      if (!stop.aborted) await settings.health?.poll();
       if (settings.enabled && !stop.aborted) {
         const job = await nextJob(execute);
         if (job && !stop.aborted) {

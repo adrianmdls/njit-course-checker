@@ -191,23 +191,11 @@ class EmailVerificationBrowserTests(unittest.TestCase):
                 break
             time.sleep(0.5)
         self.assertEqual(job, {"status": "pending", "attempt_count": 1, "last_error_code": "EMAIL_UNAVAILABLE"})
-        sql("""INSERT INTO EmailOutbox (user_id, email_type, dedupe_key, payload, available_at, expires_at)
-          SELECT id, 'course_availability', UNHEX(SHA2('readiness-failed-fixture', 256)), '{}',
-            UTC_TIMESTAMP(6), UTC_TIMESTAMP(6) + INTERVAL 1 HOUR FROM Users WHERE email=?""", [email])
 
         health = """fetch('http://127.0.0.1:3001/health')
           .then(async r => console.log(JSON.stringify([r.status, await r.json()])))"""
-        deadline = time.monotonic() + 30
-        while time.monotonic() < deadline:
-            status, worker = json.loads(command("exec", "-T", "email-worker", "node", "-e", health))
-            if worker["queue"]["pending"] >= 1 and worker["queue"]["failed"] >= 1:
-                break
-            time.sleep(0.5)
-        self.assertEqual(status, 503)
-        self.assertEqual(worker["status"], "smtp_unavailable")
-        self.assertEqual(set(worker), {"status", "queue"})
-        self.assertGreaterEqual(worker["queue"]["pending"], 1)
-        self.assertGreaterEqual(worker["queue"]["failed"], 1)
+        self.assertEqual(json.loads(command("exec", "-T", "email-worker", "node", "-e", health)),
+                         [503, {"status": "smtp_unavailable"}])
 
         command("up", "-d", "--no-build", "mailpit")
         ready(healthy)
@@ -219,7 +207,7 @@ class EmailVerificationBrowserTests(unittest.TestCase):
         self.assertEqual(sql(retry, [email])["affectedRows"], 1)
         inbox = "http://" + command("port", "mailpit", "8025")
         self.assertEqual(len(delivered(email)), 1)
-        print("PASS missing and stopped workers, SMTP outage, queued-email feedback, queue counts, and recovered Mailpit delivery", flush=True)
+        print("PASS missing and stopped workers, SMTP outage, queued-email feedback, and recovered Mailpit delivery", flush=True)
 
 
 if __name__ == "__main__":

@@ -10,7 +10,6 @@ function createWorkerHealth(enabled, mailer, log) {
   let smtpReady = false;
   let transportChecked = false;
   let stopping = false;
-  let queue = { pending: 0, failed: 0 };
 
   function setTransport(ready) {
     if (!transportChecked || ready !== smtpReady) log(ready ? 'email_smtp_ready' : 'email_smtp_unavailable');
@@ -19,11 +18,8 @@ function createWorkerHealth(enabled, mailer, log) {
   }
 
   return {
-    async poll(execute) {
+    async poll() {
       if (performance.now() >= nextCheck) {
-        const [counts] = await execute("SELECT status, COUNT(*) AS total FROM EmailOutbox WHERE status IN ('pending', 'failed') GROUP BY status");
-        queue = { pending: 0, failed: 0 };
-        for (const { status, total } of counts) queue[status] = Number(total);
         if (enabled) {
           try { setTransport((await mailer.verify()).status === 'verified'); }
           catch { setTransport(false); }
@@ -40,7 +36,7 @@ function createWorkerHealth(enabled, mailer, log) {
     snapshot() {
       const status = stopping ? 'stopping' : performance.now() - lastProgress > staleAfterMs ? 'unavailable'
         : !enabled ? 'disabled' : smtpReady ? 'ready' : 'smtp_unavailable';
-      return { status, queue };
+      return { status };
     },
   };
 }

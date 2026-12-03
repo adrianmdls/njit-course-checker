@@ -72,15 +72,25 @@ Use `docker compose logs checker` if the checker fails before its log is availab
 
 Deployment readiness also checks the application schema, grants, and enabled
 email delivery. If `/api/ready` reports email unavailable while the database
-is ready, check the worker health and logs. Pending and failed are aggregate
-outbox counts. A failed job remains counted until retention cleanup. These
-commands use the Mailpit mode. For external SMTP, use its Compose files and
-profile with the same `ps` and `exec` arguments.
+is ready, check the worker health and logs. The commands below use Mailpit.
+For external SMTP, use its Compose files and profile with the same `ps` and
+`exec` arguments.
 
 ```bash
 docker compose --profile email --profile mailpit ps email-worker
 docker compose --profile email --profile mailpit exec -T email-worker node -e \
   "fetch('http://127.0.0.1:3001/health').then(r => r.text()).then(console.log)"
+```
+
+To inspect pending and failed outbox totals, run this query with a database
+account that has read access to `EmailOutbox`. Failed jobs remain in the totals
+until retention cleanup.
+
+```sql
+SELECT status, COUNT(*) AS total
+FROM EmailOutbox
+WHERE status IN ('pending', 'failed')
+GROUP BY status;
 ```
 
 MariaDB uses the named `mariadb_data` volume. **`docker compose down -v` deletes

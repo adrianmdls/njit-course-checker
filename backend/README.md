@@ -351,12 +351,10 @@ or lock loss stops the worker. SIGTERM and SIGINT stop polling and allow up to
 The worker validates its read and write privileges before processing, monitors
 database lock ownership and loop progress, and checks SMTP connectivity,
 TLS and authentication without sending an email. It repeats the SMTP check
-and samples queue counts every 15 seconds while the loop is making progress.
-The private `GET /health` endpoint reports `ready`, `disabled`, `unavailable`,
-`stopping`, or `smtp_unavailable` and aggregate pending and failed job counts.
-Failed counts cover retained jobs. Health returns `503` during startup, shutdown,
-stalled polling, or SMTP failure. Ordinary send attempts keep their existing
-backoff and deadlines. Health probes consume no delivery attempts.
+every 15 seconds while the loop is making progress. The private `GET /health`
+endpoint returns a JSON object with a single `status` field. It returns `200`
+for `ready` or `disabled` and `503` for `unavailable`, `stopping`, or
+`smtp_unavailable`. Health probes consume no delivery attempts.
 
 Health defaults to `127.0.0.1:3001` for colocated processes such as systemd
 services. Configure `EMAIL_WORKER_HEALTH_HOST` and `EMAIL_WORKER_HEALTH_PORT`
