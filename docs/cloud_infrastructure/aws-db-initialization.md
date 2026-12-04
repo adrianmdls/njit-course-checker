@@ -107,27 +107,35 @@ aws ecr describe-images --repository-name "${backend_repo##*/}" \
 
 ## Set the Secrets
 
-RDS manages its master password. Terraform creates the three application secret
+RDS manages its master password. Terraform creates the application secret
 entries. Write their values directly to Secrets Manager. Check for versions
 first and run each corresponding write only for an empty entry. Keep existing
 values on redeploy. Turn off shell tracing and AWS CLI debug output.
 
 ```bash
 set +x
-for name in db/app backend/session checker/ingestion-token; do
+for name in db/app db/email-worker backend/session checker/ingestion-token; do
   printf '%s\n' "$project/$name"
   aws secretsmanager describe-secret --secret-id "$project/$name" \
     --query 'VersionIdsToStages' --output json
 done
 ```
 
-The app credential is JSON with the `njit_app` username. The session secret
-and ingestion token are separate strings generated from 32 random bytes,
-stored as hex with no JSON wrapper or trailing newline.
+The app and worker credentials use JSON with usernames `njit_app` and
+`njit_email_worker` and separate passwords. The session secret and ingestion
+token are separate 64-character hex strings. The initializer's execution
+role retrieves the RDS-managed master, app, and worker secrets. The
+backend receives its app login and existing backend credentials. A future
+worker task should receive its own database credential and use the RDS
+hostname and CA bundle.
 
 ```bash
 python3 -c 'import json, secrets; print(json.dumps({"username": "njit_app", "password": secrets.token_urlsafe(32)}))' |
   aws secretsmanager put-secret-value --secret-id "$project/db/app" \
+    --secret-string file:///dev/stdin --query 'VersionId' --output text
+
+python3 -c 'import json, secrets; print(json.dumps({"username": "njit_email_worker", "password": secrets.token_hex(32)}))' |
+  aws secretsmanager put-secret-value --secret-id "$project/db/email-worker" \
     --secret-string file:///dev/stdin --query 'VersionId' --output text
 
 openssl rand -hex 32 | tr -d '\n' |
@@ -139,10 +147,11 @@ openssl rand -hex 32 | tr -d '\n' |
     --secret-string file:///dev/stdin --query 'VersionId' --output text
 ```
 
-Keep the app credential stable while the initializer runs. Changing the
-session secret invalidates existing sessions. Redeploy both the backend and
-checker after rotating the shared ingestion token because ECS injects it at
-task startup.
+Ensure all database credentials have current secret versions before running
+the initializer. Keep the app and worker credentials stable during the run.
+Changing the session secret invalidates existing sessions. Redeploy both the
+backend and checker after rotating the shared ingestion token because ECS
+injects it at task startup.
 
 ## Initialize RDS
 
@@ -192,20 +201,48 @@ reason and `/ecs/<project_name>-db-initializer`. The initializer uses an advisor
 lock and schema fingerprint. A matching retry preserves rows and passwords.
 Review partial, unfamiliar, or drifted schemas before retrying.
 
+## Upgrade an Existing RDS Database to Migration 06
+
+1. Confirm the AWS account, region, Terraform workspace, and RDS identifier.
+   Verify that the instance is available, private, encrypted, protected from
+   deletion, and covered by backups. Record its MariaDB version, CA, and
+   effective `require_secure_transport` setting.
+2. Inspect the live schema over verified TLS. Check `SHOW CREATE DATABASE`,
+   each `SHOW CREATE TABLE`, triggers, routines, events, the schema comment,
+   and existing accounts and grants. Record row counts and representative
+   user, course, section, and watchlist IDs and relationships. Keep
+   credentials and password verifiers out of the change record.
+3. Review the pending statements in [migration 06](../../database/migrations/06-email-outbox.sql)
+   and the initializer task revision and grants. Milestone 2 already has
+   `Users.email_verified`. An older schema or unexpected definition needs
+   separate review. Obtain explicit approval, pause application and ingestion
+   writes, repeat the data checks, and wait for a manual RDS snapshot to
+   become available.
+4. With the worker secret populated and writes paused, launch the approved
+   one-shot initializer using the private task launch above. Add this ECS CLI
+   argument to the launch for an upgrade.
+
+   ```bash
+   --overrides '{"containerOverrides":[{"name":"db-initializer","environment":[{"name":"DB_INIT_MODE","value":"migrate-06"}]}]}'
+   ```
+
+5. Require exit code zero. Verify the final schema and database comment,
+   compare the recorded data checks, and verify both accounts' required
+   permissions and TLS login. Confirm that the worker is denied unrelated
+   reads, writes, and DDL before resuming application and ingestion writes.
+6. Stop on a failure, timeout, or unexpected result. MariaDB DDL commits
+   statement by statement. Inspect the current definitions and grants before
+   retrying. The initializer skips compatible completed statements and
+   updates the fingerprint only after validating the full target schema.
+   Keep writes paused while reviewing an incompatible result. If recovery
+   requires the snapshot, verify a separate restored instance before cutover.
+
 ## Start the Backend
 
-For an existing RDS database, check the schema and fingerprint before
-switching image tags. If the schema matches, run the current initializer
-before deploying Account Settings. It adds `UPDATE (password_hash)` and
-`DELETE` on `Users` for `njit_app`. The backend checks these grants at
-startup. See the [session and rollback notes](../../backend/README.md#authentication-and-watchlists)
+For an existing database, complete the applicable schema and permission checks
+before switching image tags. See the
+[session and rollback notes](../../backend/README.md#authentication-and-watchlists)
 before switching between versions with different session behavior.
-
-For an older schema, back up the database and verify the schema before
-applying the missing [migrations](../../backend/README.md#database-and-migrations).
-Compare the result with a trusted fresh schema before any reviewed fingerprint
-update. The initializer rejects a schema or fingerprint mismatch. Use the
-same release's initializer and backend for the fresh schema and permissions.
 
 Set `backend_image_tag` to the published backend tag, keep
 `checker_image_tag = null` for a first deployment, and [plan and apply](#create-the-aws-resources).

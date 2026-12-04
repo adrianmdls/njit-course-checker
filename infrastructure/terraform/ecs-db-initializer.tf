@@ -1,8 +1,9 @@
 locals {
   db_initializer_name = "${var.project_name}-db-initializer"
   db_initializer_secrets = {
-    MASTER_DB_SECRET = aws_db_instance.database.master_user_secret[0].secret_arn
-    APP_DB_SECRET    = aws_secretsmanager_secret.database_app.arn
+    MASTER_DB_SECRET       = aws_db_instance.database.master_user_secret[0].secret_arn
+    APP_DB_SECRET          = aws_secretsmanager_secret.database_app.arn
+    EMAIL_WORKER_DB_SECRET = aws_secretsmanager_secret.database_email_worker.arn
   }
 }
 
@@ -29,6 +30,12 @@ resource "aws_ecr_repository" "backend" {
 resource "aws_secretsmanager_secret" "database_app" {
   name        = "${var.project_name}/db/app"
   description = "Credentials for the njit_app MariaDB account"
+}
+
+# Populate the worker credential outside Terraform before running the initializer.
+resource "aws_secretsmanager_secret" "database_email_worker" {
+  name        = "${var.project_name}/db/email-worker"
+  description = "Credentials for the restricted njit_email_worker MariaDB account"
 }
 
 resource "aws_cloudwatch_log_group" "db_initializer" {
