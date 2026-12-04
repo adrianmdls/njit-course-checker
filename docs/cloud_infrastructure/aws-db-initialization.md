@@ -1,17 +1,16 @@
-# AWS deployment and HTTP demo
+# AWS Deployment and HTTP Demo
 
-This is the temporary IT 342 HTTP demo. Use disposable credentials. HTTP
-exposes passwords and session cookies in transit. The demo uses
-`APP_ENV=development`, signed sessions stored in MariaDB, and cookies with
-`HttpOnly` and `SameSite=Lax`. Public production deployments require HTTPS
-and `Secure` cookies.
+This guide runs the IT 342 demo with email disabled. The ALB serves HTTP and
+the app uses `APP_ENV=development`. Use disposable credentials because HTTP
+exposes passwords and cookies in transit. The backend still uses verified TLS
+to RDS.
 
-Run these steps in the same Bash session from the repository root. Use
-Terraform 1.6 or later, AWS CLI v2, Docker Buildx with `linux/amd64` support,
-`jq`, Python 3, OpenSSL, and curl. Verify the AWS account and use the authoritative
-Terraform state for an existing deployment.
+Run the commands from the project root in one Bash session. Install Terraform
+1.6 or newer, AWS CLI v2, Docker Buildx with `linux/amd64` support, `jq`,
+Python 3, OpenSSL, and curl. Sign in with your deployment AWS profile before
+running the commands.
 
-## Provision persistent resources
+## Create the AWS Resources
 
 ```bash
 set -euo pipefail
@@ -26,6 +25,10 @@ aws sts get-caller-identity
 tf init
 tf workspace show
 ```
+
+Check the caller identity against your intended AWS account. For an existing
+deployment, use its Terraform state and workspace. The runtime scripts expect
+the `default` workspace.
 
 The examples use the default project name. If you use a different prefix, set
 `project_name` in the variable file and match it in the shell's `project`.
@@ -55,11 +58,13 @@ subnet group spans two isolated DB subnets in separate AZs
 (`10.0.21.0/24` and `10.0.22.0/24` with the default VPC CIDR). The private
 MariaDB instance runs in one AZ and uses the VPC-local route.
 
-## Build, publish, and verify images
+## Build and Push the Images
 
-Match the frontend tag in `demo.tfvars` and use the Terraform output for the
-initializer image reference. The immutable backend repository holds the
-backend, checker, and initializer images under distinct tags.
+Build all four images from the same reviewed source revision. Match the
+frontend tag in `demo.tfvars` and use the Terraform output for the initializer
+image. The immutable backend repository holds the backend, checker, and
+initializer images under separate tags. The checked-in `runtime.tfvars` tags
+refer to a prior demo. Verify them before using the runtime scripts.
 
 ```bash
 frontend_repo=$(tf output -raw frontend_repository_url)
@@ -94,7 +99,7 @@ aws ecr describe-images --repository-name "${backend_repo##*/}" \
   --query 'imageDetails[].[imageTags,imageDigest]' --output json
 ```
 
-## Populate Secrets Manager
+## Set the Secrets
 
 RDS manages its master password. Terraform creates the three application secret
 entries. Write their values directly to Secrets Manager. Check for versions
@@ -133,7 +138,7 @@ session secret invalidates existing sessions. Redeploy both the backend and
 checker after rotating the shared ingestion token because ECS injects it at
 task startup.
 
-## Initialize RDS and start the frontend
+## Initialize RDS
 
 Get the RDS identifier and check its status. If it is stopped, run
 `aws rds start-db-instance --db-instance-identifier "$db"` before the waiter.
@@ -149,7 +154,7 @@ aws rds wait db-instance-available --db-instance-identifier "$db"
 ```
 
 Set `enable_runtime = true` in `demo.tfvars`, keep both backend and checker tags
-`null` for initial deployment, and [plan and apply](#provision-persistent-resources).
+`null` for initial deployment, and [plan and apply](#create-the-aws-resources).
 This starts the ALB, frontend service, and one NAT gateway per application AZ.
 The ALB can serve the frontend during initialization.
 
@@ -180,21 +185,30 @@ reason and `/ecs/<project_name>-db-initializer`. The initializer uses an advisor
 lock and schema fingerprint. A matching retry preserves rows and passwords.
 Review partial, unfamiliar, or drifted schemas before retrying.
 
-## Start and test the backend
+## Start the Backend
 
-For Account Settings on an existing matching schema, run the updated initializer
-before starting the new backend. It grants `njit_app` `UPDATE (password_hash)`
-and `DELETE` on `Users`. The backend checks both grants at startup. The
-first rollout requires a new sign-in for existing sessions. Before rolling back
-to a backend that predates credential-bound sessions, pause backend traffic and
-clear the `sessions` table. See the [session and rollback notes](../../backend/README.md#authentication-and-watchlists).
+For an existing RDS database, check the schema and fingerprint before
+switching image tags. If the schema matches, run the current initializer
+before deploying Account Settings. It adds `UPDATE (password_hash)` and
+`DELETE` on `Users` for `njit_app`. The backend checks these grants at
+startup. See the [session and rollback notes](../../backend/README.md#authentication-and-watchlists)
+before switching between versions with different session behavior.
+
+For an older schema, back up the database and verify the schema before
+applying the missing [migrations](../../backend/README.md#database-and-migrations).
+Compare the result with a trusted fresh schema before any reviewed fingerprint
+update. The initializer rejects a schema or fingerprint mismatch. Use the
+same release's initializer and backend for the fresh schema and permissions.
 
 Set `backend_image_tag` to the published backend tag, keep
-`checker_image_tag = null`, and [plan and apply](#provision-persistent-resources).
-The backend uses verified TLS to RDS. Terraform derives `APP_ORIGIN` from the
-ALB URL. Nginx uses Cloud Map to resolve `backend.<project_name>.internal`
-with a 10-second positive DNS cache. Replacing the single backend task can
-briefly interrupt the API. DNS negative caching can prolong the interruption.
+`checker_image_tag = null` for a first deployment, and [plan and apply](#create-the-aws-resources).
+Terraform sets `APP_ORIGIN` from the ALB URL and configures the backend with
+the RDS DNS name and `DB_TLS_CA_FILE=/app/rds-ca.pem`. The public ALB sends
+requests to frontend tasks in private subnets. Nginx finds the backend through
+Cloud Map at `backend.<project_name>.internal`. The frontend and checker
+reach port 3000 through their security groups. The backend and initializer
+reach RDS on port 3306 using the backend security group. Replacing the single
+backend task can briefly interrupt the API, including while DNS updates.
 
 ```bash
 url=$(tf output -raw frontend_url)
@@ -205,7 +219,7 @@ Expect HTTP `200` with `{"status":"ok","database":"connected"}`. Open the exact
 `frontend_url` in a browser, register with disposable credentials, log in,
 reload to verify the session, and log out.
 
-Check that the public ALB returns `404` for both mixed-case ingestion routes and
+Check that the public ALB returns `404` for both mixed-case checker routes and
 for a bearer header on an ordinary API route. Use the fixture token below.
 
 ```bash
@@ -215,11 +229,11 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
   -H 'Authorization: Bearer demo-fixture' "$url/api/health"
 ```
 
-## Start and test the checker
+## Start the Checker
 
 Set `checker_image_tag` to the published checker tag and `checker_terms` to
 one or two distinct [Banner terms](../operations.md#banner-term-codes), then
-[plan and apply](#provision-persistent-resources). This also updates the
+[plan and apply](#create-the-aws-resources). This also updates the
 backend with the shared token and search terms. The checker sends its real
 token over private HTTP to the backend in the demo VPC.
 
@@ -242,19 +256,43 @@ The checker cursor is local to the ECS task. Replacements restart regular
 rotation at `ACCT` and can delay later departments. Keep one checker producer
 for the backend.
 
-## Shut down the demo
+## Check Logs and ECS Exec
 
-Set `enable_runtime = false` and [plan and apply](#provision-persistent-resources).
-Review the removal of the ECS services, ALB, and NAT gateways while retaining
-the persistent resources. Save any frontend, backend, or checker logs you
-need before applying because their log groups are removed.
-
-Stop RDS separately after runtime is down. RDS restarts it automatically
-after seven days. Storage and backup charges continue while it is stopped.
-Use the same RDS status command above to confirm it reaches `stopped`.
-[AWS RDS stop behavior](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_StopInstance.html)
+Read the service logs in CloudWatch. Use `frontend`, `backend`, `checker`, or
+`db-initializer` as the suffix for the running service or initializer task.
 
 ```bash
-db=$(tf output -raw rds_instance_identifier)
-aws rds stop-db-instance --db-instance-identifier "$db"
+aws logs tail "/ecs/$project-backend" --since 1h
 ```
+
+The Terraform in `feature/ux-polish` enables ECS Exec on the backend and
+gives that task an SSM task role. The older `feature/aws-infrastructure` tip
+does not include it. For a backend task launched with Exec enabled, use AWS
+CLI v2 with the Session Manager plugin and an identity allowed to run
+`ecs:ListTasks` and `ecs:ExecuteCommand`.
+
+```bash
+backend_task=$(aws ecs list-tasks --cluster "$cluster" --service-name "$project-backend" \
+  --desired-status RUNNING --query 'taskArns[0]' --output text)
+aws ecs execute-command --cluster "$cluster" --task "$backend_task" \
+  --container backend --interactive --command /bin/sh
+```
+
+## Stop the Demo
+
+See [AWS Runtime Operations](../../infrastructure/terraform/README.md#stop)
+to shut down the runtime and stop RDS. Use the manual steps there if you
+started the walkthrough with `demo.tfvars` instead of the runtime scripts.
+
+## Final Milestone
+
+The checked-in demo has one frontend task, one backend task, one checker
+task, and Single-AZ RDS when fully running. The final IT 342 deployment still
+needs verification or MFA, production HTTPS, billing alerts, and evidence of
+availability and recovery, including the required two load-balanced replicas
+for the containerized path. The app supports verification and notification
+email, while this Terraform has no worker service or SMTP secret setup.
+Confirm the release image tags, show health checks and CloudWatch logs, and
+document the final availability and cost controls once they are in place.
+
+See the [IT 342 architecture diagram](IT%20342%20Architecture%20Diagram.drawio).

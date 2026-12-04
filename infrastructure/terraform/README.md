@@ -1,21 +1,16 @@
-# AWS runtime operations
+# AWS Runtime Operations
 
-Run these commands from the repository root with Bash, AWS CLI v2, Terraform
-1.6 or later, and `jq`. Use the authenticated `njit-terraform` profile for AWS
-account `010603499490` in `us-east-1`. The scripts use the `default` Terraform
-workspace and the existing deployment's state. Run `terraform init` in this
-directory when setting up the working copy. The profile needs the Terraform
-deployment permissions and `rds:DescribeDBInstances`, `rds:StartDBInstance`, and
-`rds:StopDBInstance`.
+Use [AWS Deployment and HTTP Demo](../../docs/cloud_infrastructure/aws-db-initialization.md)
+for the first run. Set up the images, secrets, and RDS schema before using
+the runtime scripts. Check that `runtime.tfvars` has the intended image tags
+and Banner terms.
 
-## First-time deployment
-
-Follow the [AWS deployment and database initialization guide](../../docs/cloud_infrastructure/aws-db-initialization.md)
-to provision the persistent resources, publish the ECR images, populate the
-application secrets, run the one-time ECS database initializer, and verify it
-exits successfully. Confirm that `runtime.tfvars` uses the published image
-tags and intended Banner terms before the first scripted start. Routine runs
-reuse the existing images, secret values, and initialized MariaDB data.
+Run the commands from the project root with Bash, AWS CLI v2, Terraform 1.6
+or newer, and `jq`. The scripts use the authenticated `njit-terraform`
+profile in `us-east-1`, the expected deployment account, and the `default`
+Terraform workspace. Use the existing state. Run `terraform init` in this
+directory for a new working copy. The profile needs deployment permissions
+and access to describe, start, and stop RDS.
 
 ## Start
 
@@ -23,37 +18,55 @@ reuse the existing images, secret values, and initialized MariaDB data.
 ./infrastructure/terraform/start.sh
 ```
 
-Review the saved plan from `runtime.tfvars` and type `yes` to proceed. The
-script starts RDS if needed, waits for it to become `available`, applies the
-approved plan if there are changes, and prints the RDS status and frontend URL.
-The ALB DNS name can change after a shutdown and restart.
+Review the saved plan from `runtime.tfvars` and type `yes` to apply it.
+The script starts RDS if needed and waits for it to become available. Use
+the frontend URL it prints. The ALB address can change between runs.
 
 ## Stop
+
+Export any CloudWatch logs you need before stopping. Terraform removes the
+runtime log groups along with the ECS services, ALB, and NAT gateways.
 
 ```bash
 ./infrastructure/terraform/stop.sh
 ```
 
-Review the saved plan from `idle.tfvars` and type `yes` to proceed. Terraform
-removes the runtime resources, including the ECS services, ALB, NAT gateways,
-and application log groups. Export any application logs you need before
-approving the plan. After Terraform succeeds or confirms the runtime is already
-idle, the script stops RDS if needed and waits for `stopped`. The database and
-its storage, ECS cluster, ECR repositories, S3 bucket, and application secrets
-remain in place.
+Review the saved plan from `idle.tfvars` and type `yes` to apply it. The
+script stops RDS after the runtime is down. The database, ECS cluster, ECR
+repositories, S3 bucket, and application secrets stay in place.
 
-RDS automatically restarts after seven consecutive days stopped. Storage and
-backup charges continue while it is stopped. [AWS RDS stop behavior](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_StopInstance.html)
+If you used `demo.tfvars` in the walkthrough, set `enable_runtime = false`
+there, then review and apply the plan with that file. Check that the plan
+keeps RDS and the other persistent resources. Stop RDS after the apply if
+it is still running. These commands use the same verified AWS profile and state as the walkthrough.
 
-## Retrying an operation
+```bash
+db=$(terraform -chdir=infrastructure/terraform output -raw rds_instance_identifier)
+aws rds stop-db-instance --db-instance-identifier "$db"
+aws rds wait db-instance-stopped --db-instance-identifier "$db"
+```
 
-The scripts reject plans that change persistent resources. Review and resolve
-such drift separately before retrying. Each script waits up to 30 minutes for
-RDS. If startup fails after RDS starts, it can remain running. If shutdown's
-Terraform apply fails, RDS stays in its current state. Rerun the appropriate
-script to generate a fresh plan after reviewing the failure.
+RDS restarts automatically after seven consecutive days stopped. Storage,
+backups, and other retained services can still cost money.
+[AWS RDS stop behavior](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/USER_StopInstance.html)
 
-Run one infrastructure operation at a time against the deployment. The scripts
-share a local lock in `.terraform/runtime-operation.lock`. If an abrupt exit
-leaves that directory behind, confirm the previous operation has ended before
-removing the empty lock directory with `rmdir`.
+## Retry an Operation
+
+Run one infrastructure operation at a time. The scripts share
+`.terraform/runtime-operation.lock`. If a stopped script leaves the empty
+lock directory behind, confirm the operation ended before using `rmdir`.
+
+The scripts reject plans that change persistent resources. Check the plan
+and resolve unexpected changes before retrying. Each script waits up to 30
+minutes for RDS. After a failed startup, RDS can still be running. If the
+shutdown apply fails, RDS stays in its current state. Check the failure and
+rerun the script to get a fresh plan.
+
+## Remove the Deployment
+
+Routine shutdown keeps RDS. For permanent teardown, first verify the account,
+workspace, and state. Back up the database and check that you can restore it.
+RDS has both deletion protection and Terraform `prevent_destroy`. Removing
+it requires a deliberate change to both protections and an available final
+snapshot identifier. Review the deletion plan and keep any needed snapshots,
+logs, and stored artifacts.

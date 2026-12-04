@@ -1,105 +1,64 @@
 # NJIT Course Availability Checker
 
-An IT 610 project for checking NJIT course availability. Create an account to
-search for sections by term and department, check seat counts and status, and
-save sections to your watchlist. The Notify toggle saves your preference for
-section openings and closings. A separate, opt-in worker delivers verification
-and course emails. Receiving course notifications requires a verified address.
-When email is enabled, users must verify their address before accessing the
-dashboard, course search, or watchlists.
+A web application for checking NJIT course availability. Search for sections by
+term and department, check seat counts, and save sections to your watchlist.
+Turn on Notify for a watched section to get an email when it opens or closes.
+With email enabled, verify your address before using search or watchlists.
 
-## How it works
+## Project Structure
 
-The local stack runs in four Docker Compose services. Nginx serves the React
-frontend and forwards API calls to Express, which handles accounts, course
-search, and watchlists using MariaDB. The Python checker fetches department
-results from NJIT Banner, parses the sections, and posts a snapshot to Express
-with a separate API token. Express validates and saves each snapshot in a
-transaction.
+```text
+njit-course-checker/
+├── frontend/        React and Nginx
+├── backend/         Express API and email worker
+├── src/             Python checker
+├── database/        MariaDB schema and migrations
+├── infrastructure/  Terraform and the AWS database initializer
+└── docs/
+```
 
-## Banner department synchronization
+## Application Behavior
 
-The checker rotates through departments at :00 and :30. Every ten minutes
-starting at :05, it checks department and term pairs that have at least one
-watched section. A watched pair uses the priority schedule while it has watches.
-Regular rotation continues when watchlists are empty.
+Nginx serves React and sends API requests to Express. The Python checker gets
+department results from NJIT Banner and sends them to Express. Express saves
+the results in MariaDB, where the app also keeps accounts and watchlists.
 
-Set `CHECKER_TERMS` to one or two current Banner terms. Compose uses those
-same terms for the search dropdown. Search reads saved sections from MariaDB
-and never triggers a Banner request.
+The checker rotates through departments and checks watched departments more
+often. Search uses saved results. If Banner leaves out a section, the app keeps
+its last known status and watchlist entries. Check the last-seen time when a
+result looks out of date.
 
-Only sections that appear in a snapshot get updated. If Banner omits a section,
-its last recorded status, last-seen time, and any watches are kept. An empty
-snapshot also leaves section records intact. Older availability can go stale,
-so check the section's last-seen time. Run one checker deployment at a time to
-keep snapshots in order. See [Operations](docs/operations.md#scheduling-and-monitoring).
+## Quick Start
 
-## Quick start
+Install Git and Docker with Compose. Docker needs internet access to build the
+images, and the checker needs access to Banner.
 
-You need Git, Docker with Compose, and internet access to build the images and
-reach Banner.
+```bash
+git clone https://github.com/adrianmdls/njit-course-checker.git
+cd njit-course-checker
+cp .env.example .env
+```
 
-1. Clone the repo. For a fresh checkout, copy the environment template.
+In `.env`, set different values for `DB_ROOT_PASSWORD` and `DB_PASSWORD`.
+Run `openssl rand -hex 32` separately for `SESSION_SECRET` and
+`CHECKER_API_TOKEN`. Keep `.env` private and reuse the same secrets on restart.
+Set `CHECKER_TERMS` to one or two [Banner terms](docs/operations.md#banner-term-codes)
+and leave `EMAIL_ENABLED=false` for this setup.
 
-   ```sh
-   git clone https://github.com/adrianmdls/njit-course-checker.git
-   cd njit-course-checker
-   cp .env.example .env
-   ```
+```bash
+docker compose up -d --build --wait
+```
 
-2. In `.env`, set different values for `DB_ROOT_PASSWORD` and `DB_PASSWORD`.
-   Generate separate values for `SESSION_SECRET` and `CHECKER_API_TOKEN` by
-   running `openssl rand -hex 32` once for each. Keep `.env` private and keep
-   the session secret stable across restarts.
-
-   Set `CHECKER_TERMS` to the terms you want to monitor, for example
-   `CHECKER_TERMS='["202690","202710"]'`. See the
-   [term code table](docs/operations.md#banner-term-codes). Keep the template's
-   HTTP settings for local development. Production requires HTTPS.
-
-3. Build and start the stack with the template's `EMAIL_ENABLED=false`.
-
-   ```sh
-   docker compose up -d --build --wait
-   ```
-
-   Open <http://localhost:8080>, register, and log in. Use `localhost` so the
-   browser origin matches `APP_ORIGIN`. Departments appear in search as the
-   checker saves data for them.
-
-MariaDB initializes a fresh volume automatically. For an existing volume, back
-up the database and [apply only missing migrations](backend/README.md#database-and-migrations).
-Keep the MariaDB volume and the checker's `data/` directory. See
-[Operations](docs/operations.md) for service commands, logs, and troubleshooting.
-
-To enable email on a fresh volume, set the email variables before starting
-Compose. For local Mailpit, pass `--profile email --profile mailpit`. For
-external SMTP, load the SMTP override and use the `email` profile. MariaDB
-provisions the worker account during initialization. Existing volumes use a
-manual migration and provisioning step.
-See the [local email setup](backend/README.md#run-email-locally) and [upgrade instructions](backend/README.md#upgrade-an-existing-local-database).
-
-The final milestone deployment must set `EMAIL_ENABLED=true` and run the email
-worker with working SMTP delivery. For local development without SMTP,
-`EMAIL_ENABLED=false` bypasses the verification requirement. Existing
-unverified accounts must verify when email is enabled. They can request a link
-after signing in.
+Open <http://localhost:8080>, register, and sign in. Search departments appear
+as the checker saves sections. MariaDB initializes a fresh volume automatically.
+If you are reusing a database, back it up and check the
+[migrations](backend/README.md#database-and-migrations) before starting.
 
 ## Documentation
 
-- [Email delivery](backend/README.md#run-email-locally) covers Mailpit, external SMTP, and switching providers.
-- [Backend](backend/README.md) covers the API, database, and configuration.
-- [Frontend](frontend/README.md) covers local React development.
-- The [Banner smoke-test guide](docs/development/banner-smoke-test.md) covers
-  disposable integration tests and deployment checks.
-
-Earlier implementation notes cover [Banner ingestion](docs/development/phase-1-sync.md),
-[scheduling](docs/development/phase-2-sync.md), and
-[persistent watchlists](docs/development/phase-3-watchlists.md).
-
-Terraform defines the AWS network, private RDS MariaDB instance, and ECS Fargate
-services for the frontend, backend, and Python checker. The checker submits
-snapshots to the backend over the private VPC connection. See the
-[Terraform runtime guide](infrastructure/terraform/README.md),
-[AWS deployment and HTTP demo guide](docs/cloud_infrastructure/aws-db-initialization.md),
-and [IT 342 architecture diagram](docs/cloud_infrastructure/IT%20342%20Architecture%20Diagram.drawio).
+- [Local Operations](docs/operations.md) covers Compose, [Mailpit and external SMTP](docs/operations.md#email-setup), logs, and troubleshooting.
+- [IT 340 VM Deployment](docs/operations.md#it-340-vm-deployment) covers the three VM roles, network setup, and demo.
+- [IT 342 AWS Deployment](docs/cloud_infrastructure/aws-db-initialization.md) covers the AWS demo and links to routine start and stop commands.
+- [Testing](docs/development/banner-smoke-test.md) covers quick checks and the full test suite.
+- [Backend](backend/README.md) and [Frontend](frontend/README.md) cover the API, database, and React development.
+- Development notes cover [Banner parsing](docs/development/phase-1-sync.md), [scheduling](docs/development/phase-2-sync.md), [watchlists](docs/development/phase-3-watchlists.md), and [section activity](docs/development/section-activity.md).

@@ -1,11 +1,10 @@
-# Express backend
+# Express Backend
 
-Express handles accounts, sessions, course search, watchlists, and Banner
-ingestion. It uses a shared mysql2 connection pool for MariaDB. In Compose,
-Nginx forwards `/api/` to `backend:3000`, which has no published host port.
-See the [root README](../README.md#quick-start) to start the stack.
+Express handles accounts, course search, watchlists, and updates from the
+checker. It saves data in MariaDB. In Compose, Nginx forwards `/api/` to
+`backend:3000`. See [Operations](../docs/operations.md) to start the app.
 
-## API endpoints
+## API Endpoints
 
 | Method | Path | Request or result |
 |---|---|---|
@@ -27,7 +26,7 @@ See the [root README](../README.md#quick-start) to start the stack.
 | GET | `/api/internal/sync/targets` | Returns distinct watched department/term pairs. |
 | POST | `/api/internal/sync/department` | Accepts a department snapshot and returns counts for courses, sections, and status changes. |
 
-## Authentication and watchlists
+## Authentication and Watchlists
 
 Registration accepts usernames of 3–50 letters, digits, or underscores and
 passwords of 15–128 Unicode code points. Registration, email correction, and
@@ -61,8 +60,8 @@ require JSON, an exact `Origin` matching `APP_ORIGIN`, and the header
 watchlist JSON to 1 KiB. Production requires HTTPS through the trusted proxy.
 Auth, search, watchlist, and internal sync responses use `Cache-Control: no-store`.
 
-Account Settings exposes two JSON mutations behind the same authentication and
-email verification gate as the Account page. Send `X-Expected-User-Id` with the
+Account Settings uses the same sign-in and email verification rules as the
+Account page. Send `X-Expected-User-Id` with the
 displayed user's numeric ID on both routes.
 
 | Endpoint | Body | Success |
@@ -70,8 +69,8 @@ displayed user's numeric ID on both routes.
 | `POST /api/auth/change-password` | `currentPassword`, `newPassword`, `confirmNewPassword` | `200` with `{"session":"rotated"}` and a new cookie, or `{"session":"reauthenticate"}` if the change commits and the browser must sign in again |
 | `POST /api/auth/delete-account` | `currentPassword` | `204` and a cleared cookie |
 
-Both routes verify the current password and share a 15-minute budget of 20
-requests per IP and five authenticated requests per account. Further requests
+Both routes check the current password. Together they allow 20 requests per
+IP and five per signed-in account every 15 minutes. Further requests
 return `429` with `Retry-After`. Incorrect passwords and invalid fields return
 `400`. Password change rejects reuse, revokes all previous sessions, and keeps
 the original absolute deadline on the fresh session. Account deletion removes
@@ -84,11 +83,12 @@ Watchlist writes use the authenticated user's ID and a positive section ID up
 to 4294967295. POST takes a JSON integer. PATCH and DELETE take a decimal path ID.
 Watchlist routes reject query parameters. The database enforces one watch per
 user and section. Existing watches on inactive or unlinked sections stay visible.
-Notifications default to off for new watches. Both verified and unverified users
-can save a preference for openings and closings. The checker prioritizes every
-watched department and term regardless of the email preference.
+Notifications default to off for new watches. With email disabled, any signed-in
+user can save a preference. With email enabled, watchlist routes require a
+verified address. The checker uses all saved watches for priority checks
+regardless of the email preference.
 
-## Course search
+## Course Search
 
 `GET /api/courses/options` takes no query parameters. It returns
 `{"terms":[{"code":"202710","departments":["CS","IT"]}]}`, with departments
@@ -114,7 +114,7 @@ object with `limit`, `offset`, and `total`. Each section has a stable ID, a stri
 CRN, stored status, counts, and a UTC `last_checked_at` time when available.
 Unsynchronized pairs return an empty list. All results come from MariaDB.
 
-## Internal department synchronization
+## Internal Department Synchronization
 
 Send `Authorization: Bearer <CHECKER_API_TOKEN>` to either internal endpoint.
 Express compares token digests with a timing-safe check before parsing JSON or
@@ -123,11 +123,10 @@ and out of browser code and logs. Both routes require HTTPS in production.
 
 `GET /api/internal/sync/targets` returns distinct watched department/term pairs,
 sorted by subject and term. Watches on inactive and unlinked sections count.
-An empty watchlist across all users yields `{"targets":[]}`. Older checkers can
-still send `?watched_only=true` and receive the same result. Other query values,
-repeated parameters, and unknown keys return `400`. The Python checker filters
-the pairs against its configured terms and department list and handles regular
-rotation separately.
+With no watches, the response is `{"targets":[]}`. The current checker calls
+the route without a query. The API still accepts `?watched_only=true` with
+the same result. Other values, repeated parameters, and unknown keys return
+`400`.
 
 The ingestion route takes JSON up to 5 MiB and up to 10,000 sections. Nginx has
 the same ingestion limit and keeps its 1 MiB limit for other routes.
@@ -186,13 +185,13 @@ The defaults below apply in Compose unless marked otherwise.
 |---|---|
 | `DB_HOST`, `DB_PORT` | MariaDB address (`db:3306`). A standalone backend requires the host and defaults the port to `3306`. |
 | `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Required database name, login, and password. |
-| `DB_TLS_CA_FILE` | Optional PEM CA file. Set to `/app/rds-ca.pem` in the backend image for `us-east-1` RDS and use the RDS endpoint DNS name as `DB_HOST`. Leave unset for local Compose. |
+| `DB_TLS_CA_FILE` | Optional PEM CA file. Use a database DNS name that matches the certificate. Leave unset for local Compose. |
 | `PORT` | Express port, default `3000`. |
-| `APP_ENV` | Compose defaults to `development` for local HTTP. Use `production` for HTTPS. A standalone backend requires one of these values. |
+| `APP_ENV` | Compose defaults to `development` for local HTTP. Use `production` for HTTPS. Set it explicitly when running Express on its own. |
 | `APP_ORIGIN` | Required exact browser origin without a trailing slash. Compose defaults to `http://localhost:8080`. Production requires an HTTPS origin. |
 | `SESSION_SECRET` | Required stable secret of at least 32 random bytes for signing cookies and deriving the session credential HMAC key. Changing it invalidates existing cookies. |
 | `CHECKER_API_TOKEN` | Machine credential shared with the checker. An empty or unset token makes both internal routes return `503`. |
-| `SEARCH_TERMS` | Search dropdown terms. Compose uses `CHECKER_TERMS`. ECS uses `checker_terms` when the checker service is enabled. |
+| `SEARCH_TERMS` | Search dropdown terms. Compose uses `CHECKER_TERMS`. |
 
 Setting `DB_TLS_CA_FILE` requires certificate- and hostname-verified TLS.
 Unreadable or invalid CA files fail at startup. Connection failures never
@@ -207,491 +206,248 @@ Term configuration controls the dropdown. Stored historical records, existing
 watches, and direct searches for historical terms remain available. See the
 [term code table](../docs/operations.md#banner-term-codes).
 
-`API_SCHEME` sets Nginx's forwarded protocol. Use `https` only behind real TLS
-termination. The [ECS demo](../docs/cloud_infrastructure/aws-db-initialization.md)
-and local Compose use HTTP for the direct checker connection. See the
-[deployment checks](../docs/development/banner-smoke-test.md#deployment-network-and-tls)
-for production.
+## Email Verification
 
-### Email verification
+With `EMAIL_ENABLED=false`, registration creates an unverified account and
+returns `verification_email_queued: false`. Signed-in users have normal app
+access. Verification POST routes return `503` to signed-in users in this mode.
 
-Email is disabled by default (`EMAIL_ENABLED=false`). Registration still creates
-an unverified account and returns `201` with `verification_email_queued: false`.
-All verification POST endpoints return `503` to authenticated users while
-disabled. This setting allows local development without verification or SMTP.
-The final milestone deployment must set `EMAIL_ENABLED=true` and run the worker
-with working SMTP.
+When email is enabled, an unverified user can sign in, check `/api/auth/me`,
+request or confirm a link, correct their address, and sign out. Course,
+watchlist, and account settings requests return `403` with code
+`EMAIL_VERIFICATION_REQUIRED`. Login and `/api/auth/me` include the boolean
+`email_verification_required`. Public health and checker authentication work
+independently of email verification.
 
-With email enabled, successful login establishes a session for every account
-with valid credentials. An unverified account can use `/api/auth/me`, verify
-its email, request a new link, correct its address, and log out. Course and
-watchlist endpoints return `403` with `{"error":"Email verification required","code":"EMAIL_VERIFICATION_REQUIRED"}`
-for that session. Login and `/api/auth/me` include the boolean
-`email_verification_required` on the user object. It is true when email is
-enabled and the account is unverified. Public health and checker-token
-authentication are independent of user verification.
+Set `EMAIL_ENABLED=true` on Express and the worker. Give both the same
+`EMAIL_TOKEN_ENCRYPTION_KEY` from `openssl rand -hex 32` and keep it stable
+while links are pending. Express fails to start with an invalid key. Point
+`EMAIL_WORKER_HEALTH_URL` to the private worker endpoint when the processes
+run apart. It defaults to `http://127.0.0.1:3001/health`. For Compose
+settings and examples, see [Email Setup](../docs/operations.md#email-setup).
 
-To enable verification locally, set `EMAIL_ENABLED=true` and set
-`EMAIL_TOKEN_ENCRYPTION_KEY` to 64 hex characters generated with
-`openssl rand -hex 32`. Enabling verification with a missing or malformed key
-prevents Express from starting. Keep the dedicated key stable across restarts and
-share it with the delivery worker. Apply migration 06 first if the
-local volume predates it. Express only needs the feature flag and encryption key
-for email verification.
+Registration saves the account, the SHA-256 digest of a one-hour token, and a
+pending outbox job in one transaction. The user signs in separately. The
+confirmation, resend, and correction routes require `X-Expected-User-Id`
+in addition to the usual auth mutation headers. Confirmation marks the user
+verified, consumes the token, and cancels and clears any pending job for that
+link in the same transaction.
 
-Registration saves the unverified account, the SHA-256 digest of a one-hour
-verification token, and a pending outbox job in one transaction, then returns
-`verification_email_queued: true`. Registration still requires a separate login.
-The verification, resend, and correction endpoints require the expected user
-ID header in addition to the JSON, session, and CSRF rules for auth mutations.
-A successful verification atomically marks the
-user verified, consumes the token, and cancels
-and clears the payload of any pending job for that issuance. Login and `/me`
-return the updated `email_verified` value. Resend and correction share a
-one-minute per-account cooldown from the latest issuance and a limit of 10
-requests per IP per minute. A successful `202` response includes
-`verification_cooldown_ms`, the remaining account cooldown measured by
-MariaDB. Login and `GET /api/auth/me` include the same field on unverified
-users when verification is enabled, with `0` when the account cooldown is
-inactive. Throttled requests return `429` with `Retry-After`. A `202` confirms
-the outbox write. SMTP delivery happens asynchronously.
-Both actions replace the token, cancel and scrub superseded
-pending jobs, and queue a fresh link in one transaction. Correction updates
-`Users.email` in that transaction and uses the existing unique email constraint.
-An unverified account with an unsupported legacy address must correct it before
-resending. A message already in flight at the time of correction may still
-arrive, but the replaced link is invalid. The account remains unverified
-until it confirms the new link.
+Resend and correction share a one-minute cooldown per account and a limit of
+10 requests per IP per minute. A `202` means the new link was queued. The
+response includes `verification_cooldown_ms`, which login and `/api/auth/me`
+also return for unverified users when verification is enabled. A `429`
+includes `Retry-After`. Resend and correction replace the old token and
+clear superseded pending jobs. Correction also saves the new unique address.
+A message already in flight can still arrive with an invalidated link. A user
+with an unsupported legacy address must correct it before resending.
 
-The worker matches the job's deduplication key to the current token issuance,
-checks the recipient and expiry, and verifies the decrypted token against the
-stored SHA-256 digest. Both email versions link to
-`<APP_ORIGIN>/verify-email#token=<base64url-token>`. The fragment stays in the
-browser, outside ordinary HTTP access logs. The frontend removes the fragment
-and keeps a short-lived continuation in the tab's session storage through
-login and confirmation. After the user confirms, it submits `{"token":"..."}`
-to `POST /api/auth/verify-email` with the CSRF and expected-account headers.
-Wrong-account, expired, superseded, and previously used links all
-receive the same `400` response.
+The link uses `<APP_ORIGIN>/verify-email#token=<base64url-token>` so the token
+stays in the browser until confirmation. The frontend removes it from the URL
+and keeps it briefly in tab storage through login and confirmation. The
+worker checks that an outbound job still matches the current token, email,
+and expiry before sending. Wrong-account, expired, replaced, and used links
+return the same `400`.
 
-### Course notifications
+## Course Notifications
 
-With `EMAIL_ENABLED=true`, department sync queues one pending
-`course_availability` job per opted-in watch with a verified email address when
-a previously active section changes from `CLOSED` to `OPEN` or `OPEN` to
-`CLOSED`. First observations, unchanged or omitted sections, reactivations, and
-transitions involving `CANCELLED` create no jobs. Status updates, revisions, and
-queue inserts commit together. Jobs become available immediately and expire
-after one hour, using MariaDB's UTC clock.
+With email enabled, sync queues one `course_availability` job per opted-in
+watch with a verified email when a previously active section changes between
+`OPEN` and `CLOSED`. New sections, omissions, reactivations, unchanged
+observations, and changes involving `CANCELLED` create no job. A job is due
+immediately and expires in one hour. Section updates and queue inserts commit
+together, with one job per section revision and watch.
 
-The payload contains exactly these fields.
+Turning off Notify or removing a watch cancels its pending course jobs and
+clears their payloads in the same transaction. Turning Notify back on affects
+future changes. Before sending, the worker checks the watch, preference,
+verified address fingerprint, and current section status, activity, and
+revision. A newer observation can make an older job ineligible. An SMTP send
+already in progress can finish after the user opts out or deletes the account.
 
-| Field | Value |
-|---|---|
-| `watchlist_id` | Numeric ID of the watchlist entry. |
-| `section_id` | Numeric ID of the section. |
-| `status_revision` | Base-10 string for the unsigned section revision. |
-| `status` | New section status, `OPEN` or `CLOSED`. |
-| `recipient_email_sha256` | Lowercase hex SHA-256 of the stored email address as UTF-8. |
+## Email Worker
 
-The deduplication key is the binary SHA-256 of the UTF-8 prefix
-`course_availability:v1`, one NUL byte, and the decimal
-`<section_id>:<status_revision>:<watchlist_id>` tuple. The outbox unique key
-preserves one job per watch and revision, including when a job is terminal.
+Run the worker from `backend/` when running it outside Compose.
 
-Opting out or deleting a watch cancels its pending course notification jobs,
-clears their payloads, and records `finished_at` and `notifications_disabled`
-or `watch_deleted` in `last_error_code`. This commits with the watch change.
-Sync holds a shared watch lock until its jobs commit. If opt-out or deletion
-commits first, sync skips that watch. If sync commits first, the watch mutation
-cancels the new jobs. Re-enabling only affects future transitions. Accepted jobs
-and jobs for other watches or verification retain their existing state.
-
-The worker checks the watch, preference, current verified email fingerprint,
-section activity, status, and revision. A newer observation can make a queued
-job stale before it is sent. Course emails include the watchlist link and a
-reminder that availability may change.
-
-### Database startup and readiness
-
-Provision the schema and account grants before starting Express. Use the
-[database and migration instructions](#database-and-migrations) for the
-deployment's initialization or upgrade path.
-
-At startup, Express validates columns, writable mode, InnoDB tables, unique keys,
-and required read and write access before initializing auth and opening its HTTP
-listener. The write probes use `EXPLAIN` without executing writes. Startup uses
-`SHOW CREATE TABLE` to verify named migration 06 `CHECK` constraints and the user
-foreign keys with `ON DELETE CASCADE` on `Watchlists` and both email tables.
-Department sync and watchlists need the migration even when delivery is disabled.
-With email enabled, startup also checks verification and outbox insertion access.
-
-`/api/health` runs `SELECT 1` for database connectivity. Compose and ECS use this
-endpoint for container health. `/api/ready` runs zero-row reads against `Users`,
-`sessions`, `Courses`, and `Sections`, and checks whether MariaDB is writable.
-It can report ready after startup even if other columns, write grants, engines,
-keys, or constraints have changed. To investigate drift, review the named table
-or operation in the backend startup log. Use `SHOW CREATE TABLE` and `SHOW GRANTS`
-with an appropriate database account to compare against the provisioned schema
-and grants.
-
-Runtime readiness reports enabled email as unavailable if the worker cannot be
-reached or reports an unhealthy state. A delivery outage leaves the app available
-for sign-in, existing verification links, and queueing new requests. Registration
-and the verification page show delay guidance during the outage. Readiness
-caches database results for 10 seconds and worker results for five seconds.
-
-### Email worker
-
-Run `node src/email-worker.js` as a standalone process. It shares the backend
-image and database TLS settings. A dedicated MariaDB
-connection owns the `njit:email-worker:<DB_NAME>` advisory lock for the life of
-the worker. A second worker exits successfully without consuming jobs. Connection
-or lock loss stops the worker. SIGTERM and SIGINT stop polling and allow up to
-60 seconds for in-flight work and database shutdown.
-
-The worker validates its read and write privileges before processing, monitors
-database lock ownership and loop progress, and checks SMTP connectivity,
-TLS and authentication without sending an email. It repeats the SMTP check
-every 15 seconds while the loop is making progress. The private `GET /health`
-endpoint returns a JSON object with a single `status` field. It returns `200`
-for `ready` or `disabled` and `503` for `unavailable`, `stopping`, or
-`smtp_unavailable`. Health probes consume no delivery attempts.
-
-Health defaults to `127.0.0.1:3001` for colocated processes such as systemd
-services. Configure `EMAIL_WORKER_HEALTH_HOST` and `EMAIL_WORKER_HEALTH_PORT`
-on the worker and `EMAIL_WORKER_HEALTH_URL` on Express when they run on
-separate hosts or tasks. Keep this listener private. Compose connects Express
-and the worker over an internal network and publishes no worker port. Its
-worker health check uses the same endpoint. SMTP configuration and credentials
-stay in the worker environment.
-
-The worker checks for the oldest due job every five seconds when idle and drains
-additional due jobs sequentially. It records the attempt and schedules a retry
-five minutes later, capped at the job's deadline, before contacting SMTP. Transient
-failures can retry up to three attempts. Permanent failures and exhausted jobs
-fail, and expired or ineligible jobs cancel. An acceptance means the SMTP server
-accepted the message. Terminal writes clear `payload`, set `finished_at`, and only
-apply to pending jobs. The worker logs event names, job IDs, counts, and fixed
-codes without message or recipient data.
-
-At startup and once per minute the worker cancels expired pending jobs, deletes
-expired verification tokens, and deletes terminal jobs at least 14 days old.
-Each cleanup statement handles at most 100 rows per pass. A running worker
-with `EMAIL_ENABLED=false` continues cleanup without consuming attempts.
-
-An opt-out can race with an SMTP send already in flight. A crash or lock loss
-around SMTP acceptance can leave a job pending even if the server accepted it.
-A restarted worker can retry that job if it has time and attempts left, which
-makes duplicate delivery possible.
-
-### Shared email module
-
-The sending process loads `require('./src/email')` and calls `createMailer()`
-once at startup to validate its environment and create a reusable non-pooled
-transport. It can pass an environment object to `createMailer(env)` for tests
-or explicit configuration. Express starts without loading the mailer, and
-constructing a mailer opens no connection. Keep SMTP settings and credentials
-in the sending process's environment.
-
-| Variable | Purpose |
-|---|---|
-| `EMAIL_ENABLED` | `true` enables SMTP. Omit it or use `false` to disable SMTP and skip validation of the other email settings. |
-| `EMAIL_FROM` | Required fixed sender. Use a single bare ASCII mailbox such as `alerts@example.invalid`. |
-| `SMTP_HOST` | Required server hostname. TLS modes require a DNS hostname for certificate verification. |
-| `SMTP_PORT` | Required integer from 1 through 65535. |
-| `SMTP_TLS_MODE` | Required. `starttls` requires an upgrade, `implicit` starts with TLS, and `none` allows unauthenticated plaintext only with `APP_ENV=development`. |
-| `SMTP_USER`, `SMTP_PASSWORD` | Provide both for authenticated SMTP over TLS, or omit both for unauthenticated SMTP. |
-
-- `send({ to, subject, text, html? })` accepts one bare ASCII recipient, a
-  single-line subject, a plain-text string, and an optional HTML string. It
-  resolves to `{ status: 'accepted' }` after SMTP accepts the message for
-  delivery. SMTP acceptance can still be followed by a bounce or filtering.
-- `verify()` explicitly tests connectivity and any configured authentication.
-  It resolves to `{ status: 'verified' }` without sending a message.
-- Both methods resolve to `{ status: 'disabled' }` when email is disabled and
-  reject on failure with a sanitized `Error` containing a `code` and a
-  `retryable` boolean. The worker uses these fields to decide whether to retry.
-
-### Run email locally
-
-From the repository root, generate two different secrets and set the matching
-entries in your local `.env`. Keep the keys stable across restarts.
-
-```sh
-openssl rand -hex 32 # EMAIL_TOKEN_ENCRYPTION_KEY
-openssl rand -hex 32 # EMAIL_WORKER_DB_PASSWORD
+```bash
+node src/email-worker.js
 ```
 
-Set `EMAIL_ENABLED=true` and keep the Mailpit defaults from `.env.example`.
-On a fresh volume, MariaDB runs `01-schema.sql` and then `02-email-worker.sh`
-to provision the local worker account automatically when a worker password is
-configured. Enabling email requires that password. With email disabled and no
-worker password, a fresh database starts without the worker account.
-Use the [upgrade instructions](#upgrade-an-existing-local-database) for a volume
-that has already been initialized.
+Use the same `APP_ORIGIN`, `EMAIL_ENABLED`, and token encryption key as
+Express, with the worker's own database credentials and TLS settings. The
+worker alone needs `EMAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS_MODE`,
+and any `SMTP_USER` and `SMTP_PASSWORD`. Both processes accept `true` or
+`false` for `EMAIL_ENABLED`, which defaults to `false`.
 
-```sh
-docker compose --profile email --profile mailpit up -d --build --wait
-docker compose --profile email --profile mailpit logs -f email-worker
-open http://127.0.0.1:8025
+One worker holds a database advisory lock for the schema. A second worker
+exits without sending. Losing the connection or lock stops the worker.
+SIGTERM and SIGINT stop polling and allow up to 60 seconds for active work
+and shutdown.
+
+The worker checks SMTP connectivity, TLS, and authentication without sending
+mail, normally every 15 seconds while the loop is making progress. Private
+`GET /health` returns a JSON object containing only `status`. It returns
+`200` for `ready` or `disabled` and `503` for `unavailable`, `stopping`,
+or `smtp_unavailable`. It defaults to `127.0.0.1:3001`. Change the
+listener with `EMAIL_WORKER_HEALTH_HOST` and `EMAIL_WORKER_HEALTH_PORT`
+for separate processes with a private network path.
+
+When idle, the worker checks for due jobs every five seconds. Temporary
+failures retry after five minutes, up to three attempts and before the job's
+deadline. Permanent errors or exhausted attempts fail the job. Expired and
+ineligible jobs are canceled. SMTP acceptance means the server took the
+message, which can still bounce. A crash after acceptance but before the
+database update can cause duplicate delivery. Terminal jobs have their
+payloads cleared. The worker cleans up expired tokens and jobs and removes
+terminal records after 14 days. Cleanup also runs if the worker stays up
+while delivery is disabled. Logs use job IDs and fixed codes without
+recipients or message content.
+
+## Database Startup and Readiness
+
+Before listening, Express checks the required columns, read and write access,
+writable mode, InnoDB tables, unique keys, and the named migration 06 checks
+and user foreign keys with `ON DELETE CASCADE`. Write probes use `EXPLAIN`.
+Migration 06 schema is needed even when email is disabled. Enabling email
+adds permission checks for verification and outbox inserts. The worker
+checks its own grants before processing jobs.
+
+`/api/health` runs `SELECT 1` for database connectivity. Compose and ECS use
+it for backend container health. `/api/ready` checks zero-row reads on
+`Users`, `sessions`, `Courses`, and `Sections`, global and session writable
+mode, and worker health when email is enabled. It returns `200` when ready,
+or `503` with database and email status. Database results are cached for
+10 seconds and worker results for five seconds. Use startup diagnostics for
+schema or grant problems outside those runtime checks.
+
+A worker outage can make readiness fail while users can still sign in, use
+valid verification links, and queue requests. The UI shows a delivery delay.
+
+## Database and Migrations
+
+[01-schema.sql](../database/init/01-schema.sql) defines accounts, sessions,
+the course catalog and sections, department sync times, watches, verification
+tokens, and the outbox. Compose initializes the schema and app login on a
+fresh volume. On a fresh host MariaDB install, create `njit_course_checker`
+first, then load the schema as an operator.
+
+```bash
+mariadb --defaults-extra-file=/secure/client.cnf < database/init/01-schema.sql
 ```
 
-The worker joins private MariaDB and SMTP networks with no published ports.
-Express stays on the app network and receives the shared feature flag and token
-encryption key. Mailpit accepts SMTP at `mailpit:1025`, exposes its inbox on host
-loopback, and keeps relay and forwarding disabled.
+Use a separate application user and restrict remote access to the backend
+host. The app needs schema-specific reads and writes on the tables in
+[db-readiness.js](src/db-readiness.js). Use the app's least-privilege
+[grant list](../infrastructure/db-initializer/init-db.cjs) as a reference for
+a host deployment and verify the resulting grants at startup. Keep admin
+credentials out of the app. The worker should use `njit_email_worker` with
+[the worker grants](../database/email-worker-grants.sql) and its own password.
+That account can work on the outbox and tokens without reading password
+hashes or sessions.
 
-To return to the email-disabled stack, follow the shutdown commands for your
-current mode, set `EMAIL_ENABLED=false`, and start the base stack.
-[Operations](../docs/operations.md#running-the-stack) lists the commands. To
-keep outbox cleanup running with delivery disabled, set `EMAIL_ENABLED=false`
-and rerun the startup command for your current SMTP mode.
+For RDS, use the [AWS initializer](../docs/cloud_infrastructure/aws-db-initialization.md#initialize-rds).
+It checks the schema and manages the TLS-only application account. The
+Compose app account is set up by the MariaDB image for the local database.
+Use the narrower grants above when you set up a host database account.
 
-Register a test account at `http://localhost:8080` to see **Verify your NJIT
-Course Checker email**. Sample course subject lines are **NJIT course section
-opened** and **NJIT course section closed**. A sample opening includes
-`Course: CS 100`, `CRN: 12345`, `Status: Open`, `Available seats: 2`, and a link
-to `/dashboard`. The disposable integration test generates all three messages
-using synthetic data and checks what Mailpit received.
+### Back Up an Existing Database
 
-```sh
-python3 -B tests/integration/test_pipeline.py PipelineTests.test_mailpit_standalone_worker_delivery
-python3 -B tests/integration/test_pipeline.py ApplicationComposeEmailTests
-python3 -B tests/integration/test_local_email_initialization.py
-python3 -B tests/integration/test_email_verification_browser.py
+For a local Compose database, connect over its socket with the project and
+files used to start `db`. From the host, the database port is `127.0.0.1:3307`.
+
+```bash
+docker compose exec db mariadb --protocol=socket --user=root -p njit_course_checker
 ```
 
-The browser test requires Node.js 24 or newer and Chrome or Chromium. Set
-`CHROME_BIN` if the browser is outside the default macOS Chrome path.
+Use a private location for backups. Pause writers before schema changes and
+confirm you can restore the dump. From a host that can reach MariaDB, use an
+operator client file with restricted permissions and connection settings for
+the intended database.
 
-#### Use external SMTP
-
-Keep `EMAIL_ENABLED=true` and the same token encryption key and worker database
-password. For Gmail, set these values in your private `.env`.
-
-```dotenv
-EMAIL_FROM=<dedicated Gmail address>
-SMTP_HOST=smtp.gmail.com
-SMTP_PORT=587
-SMTP_TLS_MODE=starttls
-SMTP_USER=<dedicated Gmail address>
-SMTP_PASSWORD=<Gmail app password>
+```bash
+umask 077
+mariadb-dump --defaults-extra-file=/secure/client.cnf --single-transaction \
+  --routines --events --triggers njit_course_checker > njit-backup.sql
 ```
 
-For Amazon SES, use the regional SMTP endpoint and regional SMTP credentials
-with the same port and TLS mode. Set `EMAIL_FROM` to an address covered by a
-verified SES identity in that region. The SES sandbox limits delivery to
-verified recipients and the mailbox simulator. [Gmail SMTP settings](https://knowledge.workspace.google.com/admin/gmail/send-email-from-a-printer-scanner-or-app) · [Amazon SES SMTP settings](https://docs.aws.amazon.com/ses/latest/dg/send-using-smtp-programmatically.html) · [Amazon SES verified identities](https://docs.aws.amazon.com/ses/latest/dg/verify-addresses-and-domains.html)
+Inspect `SHOW CREATE TABLE` and `SHOW GRANTS`. Apply only missing migrations,
+in order, from the project root. Fresh installs have the current schema.
+MariaDB commits DDL one statement at a time. If an upgrade stops partway
+through, inspect what applied before resuming. Compare schema, row counts,
+section IDs, and watches after the upgrade.
 
-```sh
-docker compose -f compose.yaml -f compose.smtp.yaml --profile email up -d --build --wait
+- [001-sessions.sql](../database/migrations/001-sessions.sql) creates the session table.
+- [02-course-catalog.sql](../database/migrations/02-course-catalog.sql) adds the catalog and links sections. Inspect the schema first if `Sections.course_id` exists.
+- [03-cancelled-status.sql](../database/migrations/03-cancelled-status.sql) adds the `CANCELLED` status.
+- [04-section-activity.sql](../database/migrations/04-section-activity.sql) adds `Sections.is_active`.
+- [05-remove-snapshot-generation.sql](../database/migrations/05-remove-snapshot-generation.sql) optionally drops two experimental columns.
+- [06-email-outbox.sql](../database/migrations/06-email-outbox.sql) adds verification and outbox tables, default-off watch preferences, and section revisions starting at zero. Keep the additive schema if the application is rolled back.
+
+### Migrations 04 and 05
+
+For 04, check `SHOW COLUMNS FROM Sections LIKE 'is_active'`. If the column
+exists, check that it is a compatible boolean or TINYINT, `NOT NULL` with
+default 1 and only 0/1 data. Investigate any difference. If absent, apply 04
+once before deploying the backend. Check relevant triggers and defaults and
+keep old and new ingestion writers from running together.
+
+```bash
+mariadb --defaults-extra-file=/secure/client.cnf njit_course_checker \
+  < database/migrations/04-section-activity.sql
 ```
 
-The override adds the `email-egress` bridge to the worker. Mailpit starts with
-the `mailpit` profile or when explicitly targeted. The bridge permits general
-internet connectivity. It applies no SMTP destination or port filtering.
-The worker reaches MariaDB over `email-db` and has no published ports. Only the
-worker receives SMTP credentials. Keep `.env` private and use dummy credentials
-when sharing rendered Compose config.
+Verify the column and default, section counts, and watches. Existing rows
+start active. Keep the new column if you roll back the app.
 
-To check the external connection before starting the worker, run the mailer's
-`verify()` method in a one-off container. It checks DNS, TLS, and authentication
-without processing the outbox or sending a message.
+Before running 05, verify 04 and the current ingestion code are in use.
+Inspect `Sections` and `DepartmentSyncs`, plus indexes, triggers, views,
+routines, events, and external consumers for dependencies on
+`snapshot_generation`. Back up any generation values you need. Record
+counts, IDs, watches, activity flags, and timestamps before dropping columns.
 
-```sh
-docker compose -f compose.yaml -f compose.smtp.yaml --profile email \
-  run --rm --no-deps --build -T email-worker node -e '
-    Promise.resolve().then(() => require("./src/email")().verify())
-      .then(({ status }) => {
-        console.log(status);
-        if (status !== "verified") process.exitCode = 1;
-      })
-      .catch(error => {
-        console.error(error.code ?? "EMAIL_CONFIGURATION_ERROR");
-        process.exitCode = 1;
-      });'
+```bash
+mariadb --defaults-extra-file=/secure/client.cnf njit_course_checker \
+  < database/migrations/05-remove-snapshot-generation.sql
 ```
 
-#### Switch providers
+Check that both generation columns are absent and the saved rows, watches,
+activity flags, and timestamps are unchanged. The two ALTER statements
+commit separately and may lock or rebuild tables. After fixing a partial
+failure, `DROP COLUMN IF EXISTS` lets you retry. The migration has no down
+step. Recovering the dropped values requires the backup and a reviewed schema
+change. Leave unrelated experimental columns alone and check custom defaults
+or triggers before using the current app or rolling back to older code.
 
-Stop the worker before taking down the stack. It can finish an in-flight SMTP
-delivery during shutdown. Once it stops, review pending outbox jobs before
-starting the new worker. The new provider can deliver eligible pending jobs,
-including scheduled retries and jobs queued during the switch. Use a fresh
-disposable database for a delivery smoke test.
+### Set Up the Local Email Account
 
-Use the same Compose project for both modes. Wait for each command to succeed
-before continuing. Plain `down` retains the MariaDB volume. The app is offline
-until the new stack starts, and Mailpit's temporary inbox is cleared at shutdown.
+On a fresh Compose volume the init hook sets up the worker when its password
+is configured. An existing volume skips the hook. For an existing volume,
+back it up, stop checker, backend, and worker if running, and apply 06 if
+missing. Use the original root password for the volume. Set
+`EMAIL_WORKER_DB_PASSWORD` to a 64-character hex password, or the original
+worker password if the account exists.
 
-To switch from Mailpit to external SMTP, shut down the Mailpit stack first.
+Run the database by itself so it picks up the current environment. Use your
+usual project name and the root Compose file.
 
-```sh
-docker compose --profile email --profile mailpit stop email-worker
-# Review pending outbox jobs.
-docker compose --profile email --profile mailpit down
-# Set the external SMTP values in .env and clear conflicting shell overrides.
-docker compose -f compose.yaml -f compose.smtp.yaml --profile email up -d --build --wait
+```bash
+docker compose up -d db
 ```
 
-To switch back, restore `EMAIL_FROM=course-checker@example.invalid`, `SMTP_HOST=mailpit`,
-`SMTP_PORT=1025`, `SMTP_TLS_MODE=none`, empty `SMTP_USER` and `SMTP_PASSWORD`,
-and `APP_ENV=development` at the indicated step.
+Wait for MariaDB to accept socket connections. Apply the SQL command only
+if migration 06 is missing, then run the worker hook.
 
-```sh
-docker compose -f compose.yaml -f compose.smtp.yaml --profile email stop email-worker
-# Review pending outbox jobs.
-docker compose -f compose.yaml -f compose.smtp.yaml --profile email down
-# Restore the Mailpit values in .env and clear any shell overrides for them.
-docker compose --profile email --profile mailpit up -d --build --wait
-```
-
-For an external-to-external change, use the external stop, down, and startup
-commands with the new provider settings.
-
-#### Upgrade an existing local database
-
-Set `EMAIL_ENABLED=true` and the two secrets in `.env`. If the worker account
-already exists, use its original database password. Compose maps the host
-`DB_ROOT_PASSWORD` to `MARIADB_ROOT_PASSWORD` inside the `db` container.
-MariaDB skips initialization hooks on existing volumes.
-
-Back up the database and pause writers. Apply migration 06 once if it is
-missing. If the migration was partly applied, inspect the schema before
-resuming. Then run the worker provisioning hook manually and restart the stack.
-The commands below use Mailpit. If the stack uses external SMTP, use its
-Compose files and profile for the worker stop and final startup.
-
-```sh
-docker compose --profile email --profile mailpit stop checker backend email-worker
-docker compose up -d --wait db
-# Run the next command only if migration 06 has not been applied.
+```bash
 docker compose exec -T db bash -c \
   'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb --protocol=socket --user=root njit_course_checker' \
   < database/migrations/06-email-outbox.sql
 docker compose exec -T db bash /docker-entrypoint-initdb.d/02-email-worker.sh
-docker compose --profile email --profile mailpit up -d --build --wait
 ```
 
-To reapply the grants on an upgraded volume, run the provisioning command
-again. It checks the password before applying grants and leaves the existing
-password intact. If fresh provisioning fails after MariaDB writes its system
-tables, check `docker compose logs db`. Use `docker compose up -d db` if the
-database is stopped. It stays unhealthy until the manual provisioning command
-succeeds.
-
-## Database and migrations
-
-MariaDB initializes a fresh volume from [01-schema.sql](../database/init/01-schema.sql).
-For an existing volume, back up the database, inspect the schema, and apply
-only missing migrations to `njit_course_checker` before starting the backend.
-
-- [001-sessions.sql](../database/migrations/001-sessions.sql) creates the session
-  table. Express checks for it on startup.
-- [02-course-catalog.sql](../database/migrations/02-course-catalog.sql) adds
-  `Courses` and links sections to the catalog. Inspect the schema first if
-  `Sections.course_id` already exists.
-- [03-cancelled-status.sql](../database/migrations/03-cancelled-status.sql)
-  adds the `CANCELLED` section status.
-- [04-section-activity.sql](../database/migrations/04-section-activity.sql)
-  adds `Sections.is_active`. Follow the
-  [activity migration instructions](../docs/development/section-activity.md#existing-volume-migration-manual-not-applied-by-this-change).
-- [05-remove-snapshot-generation.sql](../database/migrations/05-remove-snapshot-generation.sql)
-  is an optional, forward-only cleanup for experimental columns. Follow the
-  [generation cleanup guide](../docs/development/snapshot-generation-cleanup.md#manual-migration-of-an-existing-volume).
-- [06-email-outbox.sql](../database/migrations/06-email-outbox.sql) adds the
-  verification and outbox tables, a default-off watch preference, and a
-  section revision initialized to zero. Existing users, watches, and sections
-  keep their data. Fresh volumes already have this schema.
-
-For an existing Docker Compose volume or Ubuntu database, back up the
-database and pause writers before applying migration 06 once to
-`njit_course_checker`. Verify the columns and tables afterward. MariaDB DDL
-commits statement by statement. If the migration stops partway through,
-inspect the applied changes before resuming. An application rollback can
-leave the additive schema in place.
-
-The AWS initializer accepts the new schema on an empty database or with a
-matching fingerprint. Existing RDS databases keep the old fingerprint and
-need a separate deployment migration. That deployment should back up and
-verify the old schema, apply migration 06, then compare the result with a
-trusted fresh schema before updating the fingerprint. The normal initializer
-continues to reject mismatches.
-
-For a matching schema, the AWS initializer allows `njit_app` to update
-`Users.email`, `Users.email_verified`, `Users.password_hash`, and
-`Watchlists.notifications_enabled` on their respective tables, delete from
-`Users`, read and write `EmailVerificationTokens`
-(including consumed-token deletion), and select, insert, and update
-`EmailOutbox`. It still rejects privileges outside the allowlist.
-
-On an existing RDS deployment with the matching schema, publish and run the
-updated initializer task before rolling out Account Settings. It adds
-`UPDATE (password_hash)` and `DELETE` on `Users` to `njit_app` using the existing
-schema fingerprint. The Compose app account already has these permissions.
-Follow the [AWS initializer guide](../docs/cloud_infrastructure/aws-db-initialization.md)
-for task deployment and verification.
-
-The worker uses `njit_email_worker` with the reviewed
-[worker grants](../database/email-worker-grants.sql). It reads the required
-outbox, token, user, watchlist, section, and course columns, updates only outbox
-delivery fields, and deletes expired tokens and retained jobs. MariaDB grants
-`DELETE` by table, while the worker statements restrict the rows affected. The
-account has no password-hash or session access. For a future AWS rollout,
-provision this identity separately with `REQUIRE SSL`, apply the same grant SQL,
-and supply the worker's own password and `DB_TLS_CA_FILE`. The existing strict
-AWS application initializer continues to provision and validate `njit_app`.
-
-## Tests
-
-Use Node.js 24 or newer. From the repository root, install dependencies and
-run the backend suite without MariaDB.
-
-```sh
-npm ci --prefix backend
-env -u TEST_DB_PORT -u TEST_DB_HOST -u TEST_DB_PASSWORD npm test --prefix backend
-```
-
-The database tests skip when `TEST_DB_PORT` is unset. To include them, run this
-from the repository root. It creates a fresh MariaDB with test-only credentials
-and gives the test container access through its network namespace, with no
-published database port.
-
-```sh
-(
-  set -eu
-  docker build -t njit-backend-test backend
-  test_db=$(docker run -d --rm --network none --tmpfs /var/lib/mysql \
-    -e MARIADB_ROOT_PASSWORD=test-only-password \
-    -e MARIADB_DATABASE=njit_course_checker mariadb:lts)
-  trap 'docker rm -f "$test_db" >/dev/null 2>&1 || true' EXIT
-
-  attempts=0
-  until docker exec "$test_db" healthcheck.sh --connect --innodb_initialized; do
-    attempts=$((attempts + 1))
-    if [ "$attempts" -ge 90 ]; then exit 1; fi
-    sleep 1
-  done
-
-  docker run --rm --network "container:$test_db" \
-    -e TEST_DB_HOST=127.0.0.1 -e TEST_DB_PORT=3306 \
-    -e TEST_DB_PASSWORD=test-only-password \
-    -v "$PWD/backend/test:/app/test:ro" -v "$PWD/database:/database:ro" \
-    -v "$PWD/infrastructure/db-initializer:/infrastructure/db-initializer:ro" \
-    njit-backend-test sh -c 'node --test --test-concurrency=1 test/*.test.cjs'
-)
-```
-
-To run the TLS integration cases, point `TEST_DB_HOST` and `TEST_DB_PORT` at a
-disposable MariaDB server with a TLS certificate matching that hostname. Set
-`TEST_DB_TLS_CA_FILE` to its CA and `TEST_DB_TLS_WRONG_HOST` to a second DNS
-name for the same server that the certificate does not cover. The fixture must
-accept plaintext so the tests can verify that failed TLS does not fall back.
-Run `node --test backend/test/db-tls.test.cjs` from the repository root.
-
-Never point these tests at an application database. They create and delete
-test schemas and rows and install a failure trigger. Run them serially because
-MariaDB advisory locks are shared across schemas. The
-[Banner smoke-test guide](../docs/development/banner-smoke-test.md#disposable-automated-verification)
-covers the cross-service pipeline and optional Chrome tests.
+Verify the new columns, tables, and grants before resuming writes. Rerun the hook to
+reapply grants. It verifies the existing password before changing grants.
+If a fresh init leaves the database unhealthy, check `docker compose logs db`
+and correct the cause. Once the schema is present and the server accepts
+connections, rerun the manual hook. The init failure marker keeps Compose
+unhealthy until provisioning succeeds. Start the full stack using the
+[matching email mode](../docs/operations.md#email-setup).

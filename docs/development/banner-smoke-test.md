@@ -1,131 +1,153 @@
-# Banner pipeline verification
+# Testing
 
-Run these checks from the repository root. The disposable pipeline uses saved
-Banner HTML fixtures in place of live Banner requests. It runs the Python
-parser and scheduler path, Express, Nginx, and MariaDB.
+Run the tests from the project root. Use disposable databases for the database
+tests. They create and remove test schemas, change rows, and install a test
+trigger.
 
-## Disposable automated verification
+## Quick Checks
 
-Install Docker with Compose and use a host Python 3 interpreter. The runner
-uses the Python standard library. Docker needs network access to pull base
-images and install dependencies during the build.
+Use Python 3 on a Unix-like system. Install the checker dependencies in a
+virtual environment.
 
-```sh
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+python -B -m unittest discover -s tests -p 'test_*.py' -v
+```
+
+Use Node.js 24 or newer for the backend and frontend checks.
+
+```bash
+npm ci --prefix backend
+env -u TEST_DB_PORT -u TEST_DB_HOST -u TEST_DB_PASSWORD -u TEST_DB_TLS_CA_FILE \
+  npm test --prefix backend
+npm ci --prefix frontend
+npm test --prefix frontend
+npm run lint --prefix frontend
+npm run build --prefix frontend
+```
+
+The backend command skips tests that need MariaDB. For the full suite, use
+the serial backend command below. It includes the database-free checks.
+
+## Backend Tests with MariaDB
+
+Run the backend suite serially because MariaDB advisory locks are shared
+across schemas. This command uses Docker, a temporary database with test-only
+credentials, and no published database port.
+
+```bash
+(
+  set -eu
+  docker build -t njit-backend-test backend
+  test_db=$(docker run -d --rm --network none --tmpfs /var/lib/mysql \
+    -e MARIADB_ROOT_PASSWORD=test-only-password \
+    -e MARIADB_DATABASE=njit_course_checker mariadb:lts)
+  trap 'docker rm -f "$test_db" >/dev/null 2>&1 || true' EXIT
+
+  attempts=0
+  until docker exec "$test_db" healthcheck.sh --connect --innodb_initialized; do
+    attempts=$((attempts + 1))
+    if [ "$attempts" -ge 90 ]; then exit 1; fi
+    sleep 1
+  done
+
+  docker run --rm --network "container:$test_db" \
+    -e TEST_DB_HOST=127.0.0.1 -e TEST_DB_PORT=3306 \
+    -e TEST_DB_PASSWORD=test-only-password \
+    -v "$PWD/backend/test:/app/test:ro" -v "$PWD/database:/database:ro" \
+    -v "$PWD/infrastructure/db-initializer:/infrastructure/db-initializer:ro" \
+    njit-backend-test sh -c 'node --test --test-concurrency=1 test/*.test.cjs'
+)
+```
+
+## Banner Pipeline
+
+Install Docker with Compose and use Python 3 on the host. Docker needs internet
+access to pull images and install packages during builds.
+
+```bash
 python3 -B tests/integration/test_pipeline.py
 ```
 
-Each run builds the app images and starts its own randomly named Compose
-project with a test database, test-only credentials, and a temporary frontend
-port on loopback. The database uses tmpfs. Express and MariaDB have no published
-ports. The runner ignores the application's `.env` and uses no application
-volumes. The fixture checker has no database credentials or direct database
-network access. The runner removes its stack and volumes even on test failure.
-Built images stay cached.
+The runner ignores the app's `.env` and uses saved Banner fixtures. It starts
+a separate Compose project with a temporary MariaDB database and loopback
+frontend port, then removes the project and its test data. It covers scheduled
+ingestion, omitted rows, rollback, the 5 MiB ingestion limit, search, watches,
+and Compose wiring, including Mailpit and SMTP configuration. The checker
+fixture uses the API with no direct database connection.
 
-The pipeline checks:
+## Chrome Tests
 
-- Scheduled fixture ingestion, regular rotation with no watches, and priority
-  checks as watches are added or removed.
-- Stable section IDs and watches, status changes, empty or partial snapshot
-  preservation, rejected input, and transaction rollback.
-- Direct and Nginx-proxied ingestion, including acceptance at exactly 5 MiB,
-  rejection above it, and unchanged Nginx and Express limits on the login route.
-- Session-authenticated search, term and department options, filters, sorting,
-  pagination, and watchlist reads through Nginx.
-- Fresh section schema, production HTTPS and cookie behavior, and Compose wiring.
+Install Node.js 24 or newer and Chrome or Chromium. Set `CHROME_BIN` if the
+browser is outside the default macOS Chrome path. Use Docker Compose with
+support for `!reset` and `!override` for the browser suites.
 
-## Optional Chrome tests
-
-Install Node.js 24 or newer and Chrome or Chromium on the host. The runner
-defaults to the macOS Google Chrome install path. Set `CHROME_BIN` to the
-browser executable if it lives elsewhere. Use a Docker Compose version that
-supports the `!reset` override tag.
-
-```sh
+```bash
 RUN_BROWSER_TESTS=1 python3 -B tests/integration/test_pipeline.py
 ```
 
-Chrome drives the built React app through Nginx. The populated and empty
-catalog tests cover department selection, search, pagination, watchlist
-add/remove and reload, error recovery, and session expiry. The authentication
-lifecycle in [auth_browser.mjs](../../tests/integration/auth_browser.mjs) checks
-registration, login, logout, session persistence across a backend restart,
-and recovery with the same session after MariaDB stops and starts. During the
-outage it checks for `503` from both `/api/auth/me` and `/api/health`. It also
-checks the login and registration rate limits on the disposable backend.
+This runs the ordinary pipeline and opens the built app in Chrome to check
+search, watchlists, sign-in, session expiry, and recovery after a database
+outage. The [auth override](../../tests/integration/auth-compose.yaml) keeps
+the temporary database mounted through its restart. The runner removes the
+temporary data and browser profiles.
 
-The browser run adds [auth-compose.yaml](../../tests/integration/auth-compose.yaml).
-The override uses `!reset` to remove MariaDB's container-local tmpfs mount,
-which would lose its data on stop/start. A test-only tmpfs volume takes its
-place. A network-disabled helper keeps it mounted while MariaDB is stopped,
-so sessions and test rows survive the outage. The runner removes the volume
-with the test project. Chrome runs use temporary profiles that the helpers remove.
+To run just the sign-in lifecycle:
 
-To run only the authentication lifecycle:
-
-```sh
+```bash
 RUN_BROWSER_TESTS=1 python3 -B tests/integration/test_pipeline.py \
   PipelineTests.test_disposable_authentication_browser_lifecycle
 ```
 
-## Fast feedback
+## Email Tests
 
-For Python unit tests, use Python 3 on a Unix-like system and install
-`requirements.txt` in your virtual environment.
+Run the local database provisioning suite with Docker Compose and host Python 3.
 
-```sh
-python3 -B -m unittest discover -s tests -p 'test_*.py' -v
+```bash
+python3 -B tests/integration/test_local_email_initialization.py
 ```
 
-For standalone Node tests, use Node.js 24 or newer and install each package's
-locked dependencies. Use the database-free command in the
-[backend test guide](../../backend/README.md#tests) for fast backend feedback
-and `npm test --prefix frontend` for frontend unit and component tests. The
-disposable pipeline command above can also run without Chrome for focused
-cross-service testing.
+This checks fresh worker grants, existing-volume setup, and recovery after
+a failed initialization.
 
-## Complete regression pass
+Use the Chrome prerequisites above for the separate verification browser
+suite. Its stale-worker check reads `backend/src/email-worker.js` from Git
+revision `47207fd54952cea65b4d7a1e8330426716132789`. If a shallow clone lacks
+it, fetch the history that contains that revision first.
 
-- Run Python unit discovery and `npm test --prefix frontend`.
-- Run the [serial backend suite against disposable MariaDB](../../backend/README.md#tests).
-  It is required for a complete pass and already includes the database-free
-  backend tests. The Python pipeline no longer invokes
-  `section-activity.test.cjs`, `email-schema.test.cjs`, or `auth.test.cjs`.
-  The serial suite covers their migration, initializer, and session regressions.
-- Run the pipeline once with `RUN_BROWSER_TESTS=1`. This includes the ordinary
-  pipeline scenarios and the Chrome checks.
-- Run local database provisioning with
-  `python3 -B tests/integration/test_local_email_initialization.py` and the
-  email verification browser suite with
-  `python3 -B tests/integration/test_email_verification_browser.py`.
-- Run live TLS verification separately when the documented disposable TLS
-  fixture is available. See the [backend test guide](../../backend/README.md#tests)
-  for the required CA and host settings.
+```bash
+python3 -B tests/integration/test_email_verification_browser.py
+```
 
-## Deployment network and TLS
+The test uses Mailpit, disposable accounts, and its own database. It covers
+the verification link, restricted access before confirmation, and delivery
+of a course notification.
 
-Use the [AWS deployment guide](../cloud_infrastructure/aws-db-initialization.md)
-for the Fargate demo. On a VM deployment, check DNS,
-routing, firewalls, and TLS separately. The checker needs outbound access
-to NJIT Banner and the backend's HTTPS endpoint. Keep Express and MariaDB
-ports off the checker VM's network path.
+## Live MariaDB TLS
 
-Terminate TLS at a trusted proxy in front of Nginx. Use
-`APP_ENV=production`, set `APP_ORIGIN` to the exact HTTPS browser origin, and
-set `API_SCHEME=https` so Nginx forwards the correct protocol. The setting
-only changes the forwarded header. Any proxy in front of Nginx must also
-allow the ingestion body size up to 5 MiB.
+Use a disposable MariaDB server with a certificate that matches its DNS
+hostname. The same server must also answer to a second DNS name outside the
+certificate and allow plaintext for the no-fallback check. The test logs in
+as the fixture's `root` user.
 
-For a checker on a separate VM, put `CHECKER_API_URL` (the reachable HTTPS
-base URL without `/api`), the shared `CHECKER_API_TOKEN`, `CHECKER_TERMS`,
-`BANNER_REQUEST_DELAY`, and the desired `TZ` in a private environment file.
-Keep the token separate from database and session credentials. Keep the
-file out of Git and shell traces. The checker needs no database credentials.
+Set `TEST_DB_HOST`, `TEST_DB_PORT`, `TEST_DB_TLS_CA_FILE`, and
+`TEST_DB_TLS_WRONG_HOST` for that fixture. Set `TEST_DB_PASSWORD` if the
+fixture uses a password other than `test-only-password`.
 
-If a connection fails, check DNS and routing from the checker VM and its
-container, then verify the certificate hostname and chain. Keep Requests
-certificate verification enabled. For a private CA, install its trust
-chain in the checker image or mount a CA bundle and set
-`REQUESTS_CA_BUNDLE` to the mounted file path. Run a single scheduled checker
-and use the [operations guide](../operations.md#scheduling-and-monitoring) to
-check logs after a scheduled slot.
+```bash
+node --test backend/test/db-tls.test.cjs
+```
+
+Without `TEST_DB_TLS_CA_FILE`, the live case skips.
+
+## Full Test Suite
+
+1. Run the Python and frontend checks, including lint and build.
+2. Run the serial backend suite against disposable MariaDB. This step is
+   required. The Banner pipeline does not run the standalone backend tests
+   for migrations, the initializer, and sessions.
+3. Run the pipeline once with Chrome. That run includes the ordinary pipeline.
+4. Run the database provisioning and email verification browser tests.
+5. Run the live TLS test separately when the disposable fixture is available.
