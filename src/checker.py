@@ -289,7 +289,7 @@ def wait_for_cursor_repair(error):
     """Stay alive but do no work, avoiding Docker's automatic restart loop."""
     logger.error("Scheduler halted: %s Invalid cursor preserved. Stop the checker, "
                  "back up and repair rotation.json, then restart. See "
-                 "docs/phase-2-sync.md#cursor-recovery. No Banner work will run.", error)
+                 "docs/operations.md#cursor-and-lock-recovery. No Banner work will run.", error)
     stopped = threading.Event()
     previous = signal.signal(signal.SIGTERM, lambda *_: stopped.set())
     try:
