@@ -1,7 +1,8 @@
 # AWS Deployment and HTTPS Demo
 
-This guide runs the IT 342 demo with email disabled. Browsers connect over
-HTTPS to the AWS-generated CloudFront hostname. The backend uses
+This guide brings up the IT 342 demo with email disabled during database
+initialization, then enables the SES sandbox worker for the demo. Browsers
+connect over HTTPS to the AWS-generated CloudFront hostname. The backend uses
 `APP_ENV=production` and the exact HTTPS origin. AWS fixes the default
 `*.cloudfront.net` viewer certificate to the `TLSv1` security policy. Accepting
 that minimum is an exception for this academic demo. Use disposable accounts.
@@ -69,8 +70,10 @@ Build all four images from the same reviewed source revision. Match the
 frontend tag in `demo.tfvars` and use the Terraform output for the initializer
 image. The immutable backend repository holds the backend, checker, and
 initializer images under separate tags. The runtime scripts expect the `m3`
-frontend and backend tags from the HTTPS release. Verify the actual release
-tags before using the runtime scripts.
+frontend tag from the HTTPS release and the `m3-email` backend tag for both
+Express and the worker. Verify the actual release tags before using the
+runtime scripts. Use an initializer tag built from Commit 4 or later for the
+email migration and grants.
 
 ```bash
 frontend_repo=$(tf output -raw frontend_repository_url)
@@ -125,9 +128,8 @@ The app and worker credentials use JSON with usernames `njit_app` and
 `njit_email_worker` and separate passwords. The session secret and ingestion
 token are separate 64-character hex strings. The initializer's execution
 role retrieves the RDS-managed master, app, and worker secrets. The
-backend receives its app login and existing backend credentials. A future
-worker task should receive its own database credential and use the RDS
-hostname and CA bundle.
+backend receives its app login and existing backend credentials. The worker
+receives the worker login and uses the RDS hostname and CA bundle.
 
 ```bash
 python3 -c 'import json, secrets; print(json.dumps({"username": "njit_app", "password": secrets.token_urlsafe(32)}))' |
@@ -311,10 +313,90 @@ The checker cursor is local to the ECS task. Replacements restart regular
 rotation at `ACCT` and can delay later departments. Keep one checker producer
 for the backend.
 
+## Enable SES Sandbox Email
+
+Complete these steps during the approved deployment window in `us-east-1`.
+The default runtime file enables email alongside the backend. In the staged
+walkthrough, keep `enable_email` at its default `false` through initialization
+and set it to `true` when deploying the worker and email-enabled backend.
+
+1. In the SES console in N. Virginia, open **Verified identities** and create
+   an **Email address** identity for the existing sender and each demo recipient.
+   Have the mailbox owners confirm the SES verification messages and check
+   that each identity shows **Verified**. Use those verified recipient
+   addresses for registration and notification tests. Keep the SES account
+   in the sandbox. [SES identity verification](https://docs.aws.amazon.com/ses/latest/dg/creating-identities.html)
+2. Use **SMTP settings → Create SMTP credentials** to create a dedicated IAM
+   SMTP user in `us-east-1`. Give it only `ses:SendRawEmail` on
+   `arn:aws:ses:us-east-1:<account-id>:identity/<verified-sender>` with a
+   `StringEquals` condition on `ses:FromAddress` for that sender. Remove the
+   broader sending group membership created by the console, if present.
+   Store the generated SES SMTP username and password in the next step.
+   [IAM SMTP credentials](https://docs.aws.amazon.com/ses/latest/dg/smtp-credentials.html)
+   [SES IAM restrictions](https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html)
+3. Provision the persistent secret entries through a separately reviewed
+   baseline plan before using `start.sh`. For an idle deployment with runtime
+   disabled, review that the plan creates only the intended missing secret
+   entries. The runtime guard rejects changes to persistent resources. In
+   Secrets Manager, add the JSON fields `from`, `username`, and `password` to
+   the `AWSCURRENT` value of `$project/email/smtp`. Use the bare verified
+   address and the regional SMTP credentials. Use the AWS-managed Secrets
+   Manager key and enter these fields directly in the console. Write the
+   shared token key as a plain 64-character hex string via stdin as shown
+   below. Use `describe-secret` to check for a current version and keep any
+   existing key. The worker database secret comes from [Set the Secrets](#set-the-secrets).
+4. Complete the approved [RDS initialization or migration](#initialize-rds).
+   Verify the email schema, TLS-only worker login and restricted grants
+   before enabling either application task for email.
+5. Confirm the approved backend release image includes the worker entry point
+   and the SES pacing change. Deploy the worker and backend together by
+   enabling `enable_email` in the walkthrough plan, or use the runtime start
+   procedure once the persistent resources and credentials are in place.
+6. Confirm ECS reports one healthy worker and CloudWatch shows
+   `email_worker_started` and `email_smtp_ready`. At the current `frontend_url`,
+   check `GET /api/ready` reports `status`, `database`, and `email` as `ready`.
+7. Register with a verified demo recipient. Sign in, confirm course access
+   is gated, follow the message link at the current CloudFront hostname, and
+   confirm that course access opens after verification.
+8. Enable Notify on a watched section and use an approved checker run that
+   records an opening and then a closing. Confirm receipt of both messages and
+   check that their dashboard links use the current CloudFront hostname.
+9. In the approved test window, queue a job and replace the worker. Verify
+   one healthy replacement and that a pending, unexpired job resumes from RDS.
+   Check the job's status and attempts without exposing its payload.
+10. Run the runtime shutdown procedure. Verify the worker and its discovery
+    record are removed and RDS data and secret metadata remain. After restart,
+    verify any still-eligible jobs resume and request new verification links
+    if the CloudFront hostname changed.
+
+Generate the token key only for an empty entry. Run this with shell tracing
+off. ECS injects secret values at startup. After SMTP rotation, redeploy the
+worker. Keep the token encryption key stable while verification jobs are
+pending and coordinate backend and worker replacement if it changes.
+
+```bash
+set +x
+openssl rand -hex 32 | tr -d '\n' |
+  aws secretsmanager put-secret-value --secret-id "$project/email/token-key" \
+    --secret-string file:///dev/stdin --query 'VersionId' --output text
+```
+
+The worker submits on `email-smtp.us-east-1.amazonaws.com:587` with required
+STARTTLS and certificate verification. The sandbox allows one recipient per
+second and up to 200 in a rolling 24-hour window for the account in this
+region. The worker sends to one recipient at a time and waits at least one
+second between attempts. Monitor the daily allowance in the SES dashboard.
+Quota throttles use the existing retry schedule and jobs still expire after
+their configured deadline. A green worker health check verifies SMTP
+connectivity, TLS, and authentication. The registration test verifies actual
+delivery to a sandbox recipient.
+[SES quotas](https://docs.aws.amazon.com/ses/latest/dg/quotas.html)
+[SES SMTP troubleshooting](https://docs.aws.amazon.com/ses/latest/dg/troubleshoot-smtp.html)
+
 ## Check Logs and ECS Exec
 
-Read the service logs in CloudWatch. Use `frontend`, `backend`, `checker`, or
-`db-initializer` as the suffix for the running service or initializer task.
+Read the service logs in CloudWatch. Use `frontend`, `backend`, `checker`,
+`email-worker`, or `db-initializer` as the suffix.
 
 ```bash
 aws logs tail "/ecs/$project-backend" --since 1h
@@ -369,13 +451,10 @@ started the walkthrough with `demo.tfvars` instead of the runtime scripts.
 
 ## Final Milestone
 
-The checked-in demo has one frontend task, one backend task, one checker
-task, and Single-AZ RDS when fully running. The final IT 342 deployment still
-needs verification or MFA and evidence of
-availability and recovery, including the required two load-balanced replicas
-for the containerized path. The app supports verification and notification
-email, while this Terraform has no worker service or SMTP secret setup.
-Confirm the release image tags, show health checks and CloudWatch logs, and
-document the final availability and cost controls once they are in place.
+The checked-in demo uses one task each for the frontend, backend, checker, and
+email worker, with Single-AZ RDS. The final IT 342 deployment is planned to
+use two frontend replicas, two backend replicas, one checker and one email
+worker, with Multi-AZ RDS. The final demonstration needs live verification,
+notification, availability, and recovery evidence.
 
 See the [IT 342 architecture diagram](IT%20342%20Architecture%20Diagram.drawio).

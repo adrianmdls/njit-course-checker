@@ -16,6 +16,13 @@ variable "enable_runtime" {
   default     = false
 }
 
+variable "enable_email" {
+  description = "Enable email verification and the SES-backed worker when the backend runtime is enabled."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "frontend_image_tag" {
   description = "ECR tag for the frontend image with CloudFront proxy support."
   type        = string

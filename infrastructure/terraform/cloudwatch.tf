@@ -26,3 +26,10 @@ resource "aws_cloudwatch_log_group" "checker" {
   name              = "/ecs/${local.checker_name}"
   retention_in_days = 7
 }
+
+resource "aws_cloudwatch_log_group" "email_worker" {
+  count = local.email_worker_enabled ? 1 : 0
+
+  name              = "/ecs/${local.email_worker_name}"
+  retention_in_days = 7
+}

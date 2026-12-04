@@ -66,7 +66,7 @@ resource "aws_ecs_task_definition" "backend" {
     environment = concat([
       { name = "APP_ENV", value = "production" },
       { name = "APP_ORIGIN", value = local.frontend_https_origin },
-      { name = "EMAIL_ENABLED", value = "false" },
+      { name = "EMAIL_ENABLED", value = tostring(local.email_worker_enabled) },
       { name = "PORT", value = "3000" },
       { name = "PRIVATE_CHECKER_PORT", value = tostring(local.checker_ingest_port) },
       { name = "DB_HOST", value = aws_db_instance.database.address },
@@ -75,6 +75,8 @@ resource "aws_ecs_task_definition" "backend" {
       { name = "DB_TLS_CA_FILE", value = "/app/rds-ca.pem" },
       ], local.checker_enabled ? [
       { name = "SEARCH_TERMS", value = jsonencode(var.checker_terms) },
+      ] : [], local.email_worker_enabled ? [
+      { name = "EMAIL_WORKER_HEALTH_URL", value = "http://${aws_service_discovery_service.email_worker[0].name}.${local.backend_dns_namespace}:${local.email_worker_health_port}/health" },
     ] : [])
     secrets = concat([
       { name = "DB_USER", valueFrom = "${aws_secretsmanager_secret.database_app.arn}:username::" },
@@ -82,6 +84,8 @@ resource "aws_ecs_task_definition" "backend" {
       { name = "SESSION_SECRET", valueFrom = aws_secretsmanager_secret.backend_session.arn },
       ], local.checker_enabled ? [
       { name = "CHECKER_API_TOKEN", valueFrom = aws_secretsmanager_secret.checker_token.arn },
+      ] : [], local.email_worker_enabled ? [
+      { name = "EMAIL_TOKEN_ENCRYPTION_KEY", valueFrom = aws_secretsmanager_secret.email_token_key.arn },
     ] : [])
     healthCheck = {
       command     = ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
@@ -153,6 +157,8 @@ resource "aws_ecs_service" "backend" {
     aws_vpc_security_group_egress_rule.frontend_to_backend,
     aws_vpc_security_group_ingress_rule.backend_from_frontend,
     aws_vpc_security_group_ingress_rule.database_from_backend,
+    aws_vpc_security_group_egress_rule.backend_to_email_worker,
+    aws_vpc_security_group_ingress_rule.email_worker_from_backend,
   ]
 
   tags = {

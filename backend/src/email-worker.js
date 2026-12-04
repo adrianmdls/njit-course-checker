@@ -72,19 +72,21 @@ async function processJob(execute, job, settings, signal, log) {
   if (signal.aborted && signal.reason === lockLost) throw lockLost;
   await requireLock(execute, settings.lockName);
   settings.health?.observeSend(outcome, error);
-  if (outcome?.status === 'accepted') return finish(execute, job, 'accepted', null, log);
-
   const known = smtpCodes.has(error?.code);
   const code = known ? error.code : 'EMAIL_SEND_FAILED';
-  if (!known || error.retryable !== true || job.attempt_count + 1 >= maxAttempts) {
-    return finish(execute, job, 'failed', code, log);
+  if (outcome?.status === 'accepted') {
+    await finish(execute, job, 'accepted', null, log);
+  } else if (!known || error.retryable !== true || job.attempt_count + 1 >= maxAttempts) {
+    await finish(execute, job, 'failed', code, log);
+  } else {
+    const [result] = await execute(`UPDATE EmailOutbox SET last_error_code = ?
+      WHERE id = CAST(? AS UNSIGNED) AND status = 'pending'`, [code, job.id]);
+    if (result.affectedRows) log('email_job_retry', { job_id: job.id, email_type: job.email_type, attempt: job.attempt_count + 1, code });
   }
-  const [result] = await execute(`UPDATE EmailOutbox SET last_error_code = ?
-    WHERE id = CAST(? AS UNSIGNED) AND status = 'pending'`, [code, job.id]);
-  if (result.affectedRows) log('email_job_retry', { job_id: job.id, email_type: job.email_type, attempt: job.attempt_count + 1, code });
+  return true;
 }
 
-async function runWorker(pool, settings, { signal, pollMs = 5000, log = logEvent } = {}) {
+async function runWorker(pool, settings, { signal, pollMs = 5000, sendIntervalMs = 0, log = logEvent } = {}) {
   let connection;
   let acquired = false;
   const lost = new AbortController();
@@ -104,6 +106,7 @@ async function runWorker(pool, settings, { signal, pollMs = 5000, log = logEvent
     log('email_worker_started', { email_enabled: settings.enabled });
 
     let nextCleanup = 0;
+    let nextSendAt = 0;
     while (!stop.aborted) {
       await requireLock(execute, settings.lockName);
       if (stop.aborted) break;
@@ -112,15 +115,18 @@ async function runWorker(pool, settings, { signal, pollMs = 5000, log = logEvent
         nextCleanup = performance.now() + 60000;
       }
       if (!stop.aborted) await settings.health?.poll();
-      if (settings.enabled && !stop.aborted) {
+      const sendWaitMs = Math.ceil(nextSendAt - performance.now());
+      if (settings.enabled && sendWaitMs <= 0 && !stop.aborted) {
         const job = await nextJob(execute);
         if (job && !stop.aborted) {
-          await processJob(execute, job, settings, stop, log);
+          const attempted = await processJob(execute, job, settings, stop, log);
+          if (attempted) nextSendAt = performance.now() + sendIntervalMs;
           continue;
         }
       }
       if (!stop.aborted) {
-        try { await delay(pollMs, undefined, { signal: stop }); }
+        const waitMs = sendWaitMs > 0 ? Math.min(pollMs, sendWaitMs) : pollMs;
+        try { await delay(waitMs, undefined, { signal: stop }); }
         catch (error) { if (error.name !== 'AbortError') throw error; }
       }
     }
@@ -170,14 +176,19 @@ async function main() {
     const key = readVerificationKey(env);
     const origin = key ? readOrigin(env) : null;
     const mailer = createMailer(env);
+    const rawSendInterval = env.SMTP_SEND_INTERVAL_MS ?? '0';
+    const sendIntervalMs = Number(rawSendInterval);
+    if (!/^\d+$/.test(rawSendInterval) || !Number.isSafeInteger(sendIntervalMs)) {
+      throw new Error('Set SMTP_SEND_INTERVAL_MS to a non-negative integer.');
+    }
     pool = require('./db');
     health = createWorkerHealth(Boolean(key), mailer, logEvent);
     healthServer = await startWorkerHealthServer(health, env);
     await runWorker(pool, { key, origin, mailer, health, enabled: Boolean(key), lockName: `njit:email-worker:${env.DB_NAME}` },
-      { signal: controller.signal });
+      { signal: controller.signal, sendIntervalMs });
   } catch (error) {
     if (!pool) logEvent('email_worker_configuration_error', {
-      message: 'Check email, SMTP, application origin, and worker database configuration.',
+      message: 'Check email, SMTP (including SMTP_SEND_INTERVAL_MS), application origin, and worker database configuration.',
     });
     else if (!healthServer) logEvent('email_worker_health_listener_error', {
       message: 'Check EMAIL_WORKER_HEALTH_HOST and EMAIL_WORKER_HEALTH_PORT.',

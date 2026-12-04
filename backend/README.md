@@ -288,7 +288,10 @@ Use the same `APP_ORIGIN`, `EMAIL_ENABLED`, and token encryption key as
 Express, with the worker's own database credentials and TLS settings. The
 worker alone needs `EMAIL_FROM`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_TLS_MODE`,
 and any `SMTP_USER` and `SMTP_PASSWORD`. Both processes accept `true` or
-`false` for `EMAIL_ENABLED`, which defaults to `false`.
+`false` for `EMAIL_ENABLED`, which defaults to `false`. Set
+`SMTP_SEND_INTERVAL_MS` on the worker to wait between delivery attempts after
+the previous send returns. It defaults to zero. The SES sandbox deployment
+uses 1000 milliseconds.
 
 One worker holds a database advisory lock for the schema. A second worker
 exits without sending. Losing the connection or lock stops the worker.

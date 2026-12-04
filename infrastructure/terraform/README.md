@@ -2,9 +2,11 @@
 
 Use [AWS Deployment and HTTPS Demo](../../docs/cloud_infrastructure/aws-db-initialization.md)
 for the first run. Set up the images, secrets, and RDS schema before using
-the runtime scripts. The `m3` frontend and backend tags in `runtime.tfvars`
-are for the reviewed HTTPS release. Confirm those images are available before
-starting the runtime, and review the configured Banner terms.
+the runtime scripts. `runtime.tfvars` uses `m3` for the HTTPS frontend and
+`m3-email` for both the backend and worker. Confirm the release images are
+available and review the Banner terms. Complete the
+[SES sandbox prerequisites](../../docs/cloud_infrastructure/aws-db-initialization.md#enable-ses-sandbox-email)
+before starting the email-enabled runtime.
 
 Run the commands from the project root with Bash, AWS CLI v2, Terraform 1.6
 or newer, and `jq`. The scripts use the authenticated `njit-terraform`
@@ -27,6 +29,19 @@ Terraform looks up `CloudFront-VPCOrigins-Service-SG` in the project VPC after
 deployment and permits TCP 80 from that group to the internal ALB. Use the
 HTTPS frontend URL the script prints.
 
+The worker runs privately in the application subnets. It reaches RDS on
+TCP 3306 with verified TLS and reaches AWS HTTPS endpoints and SES SMTP
+submission on TCP 443 and 587 via NAT. Security groups allow these public
+egress ports on IPv4 because the endpoint addresses can change. Only the
+backend security group can reach `email-worker.<project_name>.internal:3001`
+over Cloud Map. The checker retains its separate ingestion path.
+
+The worker execution role can inject the SMTP secret, restricted worker DB
+secret and token key. The backend execution role shares only the token key
+with the worker. The initializer shares the worker DB secret and is the sole
+ECS task definition that receives the RDS master credential. ECS injects
+these values from Secrets Manager at startup.
+
 Changing the existing ALB scheme requires replacement if a public ALB is
 still running. Expect downtime during replacement and CloudFront provisioning.
 The runtime plan guard allows deletion of the two legacy public ingress rules
@@ -36,10 +51,10 @@ during migration.
 ## Stop
 
 Export any CloudWatch logs you need before stopping. Terraform removes the
-frontend, backend, and checker log groups along with the ECS services and
-runtime task definitions, CloudFront distribution, VPC origin and its ALB
-ingress rule, ALB and target group, backend service discovery, and both NAT
-gateways, their default routes, and their Elastic IP allocations. Terraform
+frontend, backend, checker, and email worker log groups along with the ECS
+services and runtime task definitions, CloudFront distribution, VPC origin
+and its ALB ingress rule, ALB and target group, backend and worker service
+discovery, and both NAT gateways, their routes and Elastic IPs. Terraform
 deletes the distribution before the VPC origin, and the VPC origin before
 the ALB. CloudFront can take several minutes to disable and delete.
 
@@ -49,10 +64,17 @@ the ALB. CloudFront can take several minutes to disable and delete.
 
 Review the saved plan from `idle.tfvars` and type `yes` to apply it. The
 script stops RDS after the runtime is down. The RDS instance and its storage
-and backups, ECS cluster, two ECR repositories, project S3 bucket, three
+and backups, ECS cluster, two ECR repositories, project S3 bucket, six
 application secrets, and RDS-managed master credential stay in place. The VPC,
 subnets, route tables, internet gateway, base security groups, ECS task
 execution role, and database initializer log group also remain.
+
+ECS budgets up to 75 seconds for the worker to stop, including the app's
+60-second shutdown deadline. The service replaces one worker at a time and
+the RDS advisory lock guards against concurrent sends. The outbox and retry
+times stay in RDS across replacements and idle shutdowns. On restart the
+worker resumes eligible, unexpired jobs. An interruption between SMTP
+acceptance and the database update can cause delivery to repeat.
 
 Scaling the ECS services to zero stops task compute charges once the tasks
 exit. NAT gateways and ALBs still accrue hourly charges, and AWS bills public
@@ -62,9 +84,9 @@ hours continue until RDS stops.
 
 Each start after idle creates a new `cloudfront.net` hostname. Share the new
 URL and sign in again. The browser's previous host-only cookies stay scoped
-to the retired hostname. Any outstanding verification links to it also stop
-working. Keeping the distribution would require a replacement origin during
-idle, so the runtime removes the distribution with the ALB.
+to the retired hostname. Request a fresh link for any email already sent
+with that hostname. Jobs that send after restart build links with the new
+hostname.
 
 If you used `demo.tfvars` in the walkthrough, set `enable_runtime = false`
 there, then review and apply the plan with that file. Check that the plan
@@ -151,32 +173,41 @@ actions. Notifications can lag, and spending can exceed the budget.
 
 ## Infrastructure cost estimates
 
-At the December 4, 2026 review, the current Single-AZ RDS instance was
-`stopping` and AWS had yet to report `AutomaticRestartTime`.
-
 On-demand estimates for `us-east-1` in USD. The eight-hour demo includes a
 prorated share of monthly storage and secret charges, which continue after
 shutdown. A month is modeled as 730 hours.
 
 | Scenario | Hourly | 8 hours | 730-hour month |
 | --- | ---: | ---: | ---: |
-| Current idle setup, Single-AZ RDS running | $0.0213 | $0.17 | $15.58 |
-| Current idle setup, Single-AZ RDS stopped | $0.0053 | $0.04 | $3.90 |
-| Milestone 3 HTTPS runtime | $0.1809 | $1.45 | $132.04 |
+| Commit 5 idle, Single-AZ RDS running | $0.0230 | $0.18 | $16.78 |
+| Commit 5 idle, Single-AZ RDS stopped | $0.0070 | $0.06 | $5.10 |
+| Commit 5 runtime, four tasks and Single-AZ RDS | $0.1949 | $1.56 | $142.25 |
+| Planned final runtime, six tasks and Multi-AZ RDS | $0.2387 | $1.91 | $174.25 |
 
-Current RDS compute is $0.016/hour for MariaDB `db.t4g.micro`. With RDS
-stopped, 20 GB of gp3 storage ($2.30/month) and four retained secrets
-($1.60/month) make up the $3.90 baseline. Add billable backups and snapshots,
+The $5.10 monthly stopped baseline exceeds the existing $5.00 monthly cost
+budget by $0.10 before demo runtime or other billable usage. Budget for the
+retained storage and secrets even in a month with no demo runs.
+
+MariaDB `db.t4g.micro` compute is $0.016/hour Single-AZ and $0.032/hour
+Multi-AZ. The 20 GiB gp3 allocation costs $2.30/month Single-AZ and
+$4.60/month Multi-AZ. Seven retained secrets, including the RDS-managed
+master, cost $2.80/month. Add billable backups and snapshots,
 ECR image storage (about $0.10/GB-month), S3 storage and requests, Secrets
 Manager API requests, and retained logs. RDS compute resumes at restart.
-[RDS pricing](https://aws.amazon.com/rds/mariadb/pricing/),
+[RDS regional price list](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonRDS/current/us-east-1/index.json),
 [ECR pricing](https://aws.amazon.com/ecr/pricing/),
 [Secrets Manager pricing](https://aws.amazon.com/secrets-manager/pricing/)
 
-The HTTPS runtime estimate includes one frontend, one backend and one checker
-task at 0.25 vCPU and 0.5 GiB each ($0.0370/hour total), one internal ALB
-($0.0225/hour), two zonal NAT gateways ($0.090/hour), their two public IPv4
-addresses ($0.010/hour), and the Single-AZ RDS compute and retained charges.
+Each task uses 0.25 vCPU and 0.5 GiB. Compute is $0.0494/hour for the
+frontend, backend, checker, and worker, and $0.0741/hour with a second
+frontend and backend. Both estimates use one internal ALB ($0.0225/hour),
+two zonal NAT gateways ($0.090/hour), and two public IPv4 addresses
+($0.010/hour), plus RDS and secret costs. SES adds usage charges starting
+at $0.10 per 1,000 outbound messages before free-tier allowances.
+[Fargate pricing](https://aws.amazon.com/fargate/pricing/),
+[ALB pricing](https://aws.amazon.com/elasticloadbalancing/pricing/),
+[VPC pricing](https://aws.amazon.com/vpc/pricing/),
+[SES pricing](https://aws.amazon.com/ses/pricing/)
 
 CloudFront uses pay-as-you-go. AWS includes a monthly allowance of 1 TB of
 internet data transfer out and 10 million HTTP(S) requests. Additional
@@ -184,9 +215,6 @@ CloudFront usage, ALB capacity units, NAT processing and transfer, Cloud Map
 and its Route 53 hosted zone, logs, variable storage and requests, taxes,
 discounts, and credits are outside the estimates.
 [CloudFront pricing](https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/),
-[Fargate pricing](https://aws.amazon.com/fargate/pricing/),
-[ALB pricing](https://aws.amazon.com/elasticloadbalancing/pricing/),
-[VPC pricing](https://aws.amazon.com/vpc/pricing/),
 [Cloud Map pricing](https://aws.amazon.com/cloud-map/pricing/)
 
 ## Retry an Operation
