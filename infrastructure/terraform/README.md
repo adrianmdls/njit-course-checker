@@ -48,6 +48,59 @@ The runtime plan guard allows deletion of the two legacy public ingress rules
 during migration.
 [AWS VPC origin prerequisites](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html)
 
+## Replica placement and task recovery
+
+Frontend and backend each run two tasks with ECS Availability Zone
+rebalancing across the two private application subnets. This gives each
+application tier a replica in each Availability Zone at steady state. Rolling
+deployments target 100% minimum healthy and permit up to 200% of desired
+capacity. ECS checks the frontend through the ALB and the backend through its
+container health check. The deployment circuit breaker rolls back failed
+deployments when a completed deployment is available. The ECS service scheduler
+launches replacements when tasks stop or become unhealthy.
+
+The checker stays at one task to avoid overlapping Banner polling schedules.
+The email worker stays at one task to preserve the single consumer and its
+database advisory lock. Both services use stop-before-start deployments. The
+backend shares the database session store, signing secret, verification token
+encryption key and CloudFront origin across replicas. In-memory rate limits
+apply independently to each backend task. RDS remains Single-AZ, so a database
+outage can affect both backend replicas.
+
+Cloud Map uses the backend task health and publishes both healthy task IPs
+under the existing private DNS name. Nginx refreshes cached answers after
+10 seconds. The checker opens a fresh connection per call and resumes on a
+later scheduled call after a transient connection failure. DNS propagation and
+cached records can cause delays or brief request failures during replacement.
+
+If the previous runtime is active, shut it down using the normal idle
+procedure before the first start with this configuration. Enabling custom
+health checks requires recreating the backend Cloud Map service.
+
+## Demonstrate task replacement
+
+1. Wait for both application services to stabilize. Use ECS service and task
+   descriptions to record both healthy task ARNs, private IPs and Availability
+   Zones for each service. Expect one task in each of `us-east-1a` and
+   `us-east-1b`. Use ALB target health and Cloud Map instance health to match
+   the frontend and backend IPs respectively. Check backend DNS from inside
+   the VPC.
+2. Sign in through CloudFront and continuously probe the page, `/api/health`
+   and `/api/auth/me` with the signed-in browser session. Stop one frontend
+   task in ECS. Record request results and timestamps, then verify that a
+   replacement task appears, both ALB targets are healthy and AZ balance is
+   restored.
+3. With the same browser session, stop one backend task and continue the
+   probes. Verify the same user stays signed in on successful responses.
+   Record any errors, timeouts and recovery delays. Check for a new backend
+   task ARN and wait for both healthy Cloud Map IPs, DNS convergence and AZ
+   balance.
+4. Confirm a scheduled checker sync succeeds over port 3002 after replacement.
+   Use an SES sandbox-verified recipient to request a verification email and
+   open the link. Trigger a controlled watched-seat notification and confirm
+   receipt. Record the ECS replacement times and the first successful app,
+   checker and email probes after the stops.
+
 ## Stop
 
 Export any CloudWatch logs you need before stopping. Terraform removes the
@@ -182,6 +235,7 @@ shutdown. A month is modeled as 730 hours.
 | Commit 5 idle, Single-AZ RDS running | $0.0230 | $0.18 | $16.78 |
 | Commit 5 idle, Single-AZ RDS stopped | $0.0070 | $0.06 | $5.10 |
 | Commit 5 runtime, four tasks and Single-AZ RDS | $0.1949 | $1.56 | $142.25 |
+| Commit 6 runtime, six tasks and Single-AZ RDS | $0.2195 | $1.76 | $160.27 |
 | Planned final runtime, six tasks and Multi-AZ RDS | $0.2387 | $1.91 | $174.25 |
 
 The $5.10 monthly stopped baseline exceeds the existing $5.00 monthly cost

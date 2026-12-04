@@ -64,12 +64,13 @@ resource "aws_ecs_task_definition" "checker" {
 resource "aws_ecs_service" "checker" {
   count = local.checker_enabled ? 1 : 0
 
-  name             = local.checker_name
-  cluster          = aws_ecs_cluster.main[0].id
-  task_definition  = aws_ecs_task_definition.checker[0].arn
-  desired_count    = 1
-  launch_type      = "FARGATE"
-  platform_version = "1.4.0"
+  name                          = local.checker_name
+  cluster                       = aws_ecs_cluster.main[0].id
+  task_definition               = aws_ecs_task_definition.checker[0].arn
+  desired_count                 = 1
+  launch_type                   = "FARGATE"
+  platform_version              = "1.4.0"
+  availability_zone_rebalancing = "DISABLED"
 
   # Stop the old scheduler before starting a replacement.
   deployment_minimum_healthy_percent = 0

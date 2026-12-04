@@ -68,15 +68,15 @@ resource "aws_ecs_task_definition" "frontend" {
 resource "aws_ecs_service" "frontend" {
   count = var.enable_runtime ? 1 : 0
 
-  name            = "${var.project_name}-frontend"
-  cluster         = aws_ecs_cluster.main[0].id
-  task_definition = aws_ecs_task_definition.frontend[0].arn
-  desired_count   = 1
-  launch_type     = "FARGATE"
+  name                          = "${var.project_name}-frontend"
+  cluster                       = aws_ecs_cluster.main[0].id
+  task_definition               = aws_ecs_task_definition.frontend[0].arn
+  desired_count                 = 2
+  launch_type                   = "FARGATE"
+  availability_zone_rebalancing = "ENABLED"
 
-  # Keep at most one task during deployments; updates can briefly interrupt service.
-  deployment_minimum_healthy_percent = 0
-  deployment_maximum_percent         = 100
+  deployment_minimum_healthy_percent = 100
+  deployment_maximum_percent         = 200
   health_check_grace_period_seconds  = 60
   wait_for_steady_state              = true
 

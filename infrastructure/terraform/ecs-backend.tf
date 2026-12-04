@@ -25,6 +25,13 @@ resource "aws_service_discovery_service" "backend" {
       ttl  = 10
     }
   }
+
+  health_check_custom_config {}
+
+  lifecycle {
+    # Cloud Map returns a fixed value for this deprecated field.
+    ignore_changes = [health_check_custom_config[0].failure_threshold]
+  }
 }
 
 # Populate the secret value outside Terraform before starting the backend.
@@ -117,17 +124,17 @@ resource "aws_ecs_task_definition" "backend" {
 resource "aws_ecs_service" "backend" {
   count = local.backend_enabled ? 1 : 0
 
-  name                   = local.backend_name
-  cluster                = aws_ecs_cluster.main[0].id
-  task_definition        = aws_ecs_task_definition.backend[0].arn
-  desired_count          = 1
-  launch_type            = "FARGATE"
-  platform_version       = "1.4.0"
-  enable_execute_command = true
+  name                          = local.backend_name
+  cluster                       = aws_ecs_cluster.main[0].id
+  task_definition               = aws_ecs_task_definition.backend[0].arn
+  desired_count                 = 2
+  launch_type                   = "FARGATE"
+  availability_zone_rebalancing = "ENABLED"
+  platform_version              = "1.4.0"
+  enable_execute_command        = true
 
-  # Cap deployments at one task, allowing brief downtime during replacement.
-  deployment_minimum_healthy_percent = 0
-  deployment_maximum_percent         = 100
+  deployment_minimum_healthy_percent = 100
+  deployment_maximum_percent         = 200
   wait_for_steady_state              = true
 
   deployment_circuit_breaker {
