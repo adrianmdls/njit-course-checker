@@ -205,8 +205,8 @@ Set `backend_image_tag` to the published backend tag, keep
 Terraform sets `APP_ORIGIN` from the ALB URL and configures the backend with
 the RDS DNS name and `DB_TLS_CA_FILE=/app/rds-ca.pem`. The public ALB sends
 requests to frontend tasks in private subnets. Nginx finds the backend through
-Cloud Map at `backend.<project_name>.internal`. The frontend and checker
-reach port 3000 through their security groups. The backend and initializer
+Cloud Map at `backend.<project_name>.internal`. The frontend alone reaches
+port 3000 through its security group. The backend and initializer
 reach RDS on port 3306 using the backend security group. Replacing the single
 backend task can briefly interrupt the API, including while DNS updates.
 
@@ -231,11 +231,15 @@ curl -sS -o /dev/null -w '%{http_code}\n' \
 
 ## Start the Checker
 
-Set `checker_image_tag` to the published checker tag and `checker_terms` to
-one or two distinct [Banner terms](../operations.md#banner-term-codes), then
-[plan and apply](#create-the-aws-resources). This also updates the
-backend with the shared token and search terms. The checker sends its real
-token over private HTTP to the backend in the demo VPC.
+Set `backend_image_tag` to a release that supports `PRIVATE_CHECKER_PORT`,
+`checker_image_tag` to the published checker tag, and `checker_terms` to one
+or two distinct [Banner terms](../operations.md#banner-term-codes). After
+deployment approval, [plan and apply](#create-the-aws-resources) the backend
+and checker changes together. Terraform enables port 3002 on the backend
+and directs the checker to `http://backend.<project_name>.internal:3002`.
+The checker security group is the only source allowed on that port. The
+shared bearer token and ingestion data travel in plaintext on this private
+hop. See [Internal Department Synchronization](../../backend/README.md#internal-department-synchronization).
 
 ```bash
 aws ecs describe-services --cluster "$cluster" \

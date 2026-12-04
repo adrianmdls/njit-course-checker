@@ -141,7 +141,7 @@ module.exports = function createDepartmentSync(pool, token = process.env.CHECKER
     if (!expected) return res.status(503).json({
       error: 'Department synchronization is not configured', code: 'CHECKER_AUTH_UNCONFIGURED',
     });
-    if (process.env.APP_ENV === 'production' && !req.secure) {
+    if (process.env.APP_ENV === 'production' && !req.secure && !req.app.enabled('private checker listener')) {
       return res.status(400).json({ error: 'HTTPS required', code: 'CHECKER_HTTPS_REQUIRED' });
     }
     const match = /^Bearer ([A-Za-z0-9._~+\/-]+=*)$/i.exec(req.get('Authorization') || '');

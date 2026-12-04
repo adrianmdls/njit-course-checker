@@ -196,8 +196,8 @@ resource "aws_vpc_security_group_egress_rule" "checker_to_backend" {
   security_group_id            = aws_security_group.checker[0].id
   description                  = "Private checker ingestion API"
   ip_protocol                  = "tcp"
-  from_port                    = 3000
-  to_port                      = 3000
+  from_port                    = local.checker_ingest_port
+  to_port                      = local.checker_ingest_port
   referenced_security_group_id = aws_security_group.backend.id
 }
 
@@ -207,8 +207,8 @@ resource "aws_vpc_security_group_ingress_rule" "backend_from_checker" {
   security_group_id            = aws_security_group.backend.id
   description                  = "Ingestion requests from checker tasks"
   ip_protocol                  = "tcp"
-  from_port                    = 3000
-  to_port                      = 3000
+  from_port                    = local.checker_ingest_port
+  to_port                      = local.checker_ingest_port
   referenced_security_group_id = aws_security_group.checker[0].id
 }
 

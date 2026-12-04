@@ -1,6 +1,7 @@
 locals {
-  checker_name    = "${var.project_name}-checker"
-  checker_enabled = local.backend_enabled && var.checker_image_tag != null
+  checker_name        = "${var.project_name}-checker"
+  checker_enabled     = local.backend_enabled && var.checker_image_tag != null
+  checker_ingest_port = 3002
 }
 
 # Populate the shared token outside Terraform before enabling the checker.
@@ -30,7 +31,7 @@ resource "aws_ecs_task_definition" "checker" {
     essential   = true
     stopTimeout = 120
     environment = [
-      { name = "CHECKER_API_URL", value = "http://backend.${local.backend_dns_namespace}:3000" },
+      { name = "CHECKER_API_URL", value = "http://backend.${local.backend_dns_namespace}:${local.checker_ingest_port}" },
       { name = "CHECKER_TERMS", value = jsonencode(var.checker_terms) },
       { name = "CHECKER_LOG_STDERR", value = "1" },
       { name = "TZ", value = "America/New_York" },

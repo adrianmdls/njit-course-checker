@@ -379,6 +379,13 @@ class PipelineTests(unittest.TestCase):
         self.assertIn('"event":"email_worker_stopped"', output)
         self.assertNotRegex(output, r"#token=|https?://|@example\.invalid|ciphertext|<p>|bbbbbbbbbbbbbbbb")
 
+    def test_private_checker_listener_isolates_ingestion_in_production(self):
+        proxy = self.command("exec", "-T", "frontend", "nginx", "-T")
+        self.assertIn("set $backend http://backend:3000;", proxy)
+        self.assertIn("proxy_set_header X-Forwarded-Proto http;", proxy)
+        self.command("exec", "-T", "backend", "node",
+                     input=COMPOSE.with_name("checker-listener.cjs").read_text())
+
     def test_invalid_credentials_reject_get_and_post_without_writes(self):
         self.seed_watchlists()
         before = self.snapshot()
@@ -824,6 +831,7 @@ class PipelineTests(unittest.TestCase):
         backend_env = services["backend"]["environment"]
         self.assertFalse(any(key.startswith("DB_") for key in checker["environment"]))
         self.assertEqual(checker["environment"]["CHECKER_API_URL"], "http://backend:3000")
+        self.assertNotIn("PRIVATE_CHECKER_PORT", backend_env)
         self.assertEqual(checker["environment"]["CHECKER_API_TOKEN"], backend_env["CHECKER_API_TOKEN"])
         self.assertEqual(json.loads(checker["environment"]["CHECKER_TERMS"]), ["202710"])
         self.assertEqual(backend_env["SEARCH_TERMS"], checker["environment"]["CHECKER_TERMS"])

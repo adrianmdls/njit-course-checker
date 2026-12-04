@@ -119,7 +119,17 @@ Unsynchronized pairs return an empty list. All results come from MariaDB.
 Send `Authorization: Bearer <CHECKER_API_TOKEN>` to either internal endpoint.
 Express compares token digests with a timing-safe check before parsing JSON or
 querying MariaDB. Keep the token private, separate from session credentials,
-and out of browser code and logs. Both routes require HTTPS in production.
+and out of browser code and logs. On the default listener, both routes require
+HTTPS in production.
+
+For the AWS academic deployment, set `PRIVATE_CHECKER_PORT=3002` to move both
+routes to a checker-only HTTP listener with proxy trust disabled. The backend
+serves browser routes on its main port and leaves the ingestion routes off
+that port. Security groups restrict port 3002 to the checker, and the existing
+bearer check still authenticates every ingestion request. Private HTTP leaves
+the bearer and ingestion data unencrypted in transit. This tradeoff is
+accepted for the isolated demo network. End-to-end TLS would protect that hop
+in a production deployment.
 
 `GET /api/internal/sync/targets` returns distinct watched department/term pairs,
 sorted by subject and term. Watches on inactive and unlinked sections count.
@@ -187,6 +197,7 @@ The defaults below apply in Compose unless marked otherwise.
 | `DB_NAME`, `DB_USER`, `DB_PASSWORD` | Required database name, login, and password. |
 | `DB_TLS_CA_FILE` | Optional PEM CA file. Use a database DNS name that matches the certificate. Leave unset for local Compose. |
 | `PORT` | Express port, default `3000`. |
+| `PRIVATE_CHECKER_PORT` | Optional checker-only HTTP port, distinct from `PORT`. Unset by default, including in Compose. |
 | `APP_ENV` | Compose defaults to `development` for local HTTP. Use `production` for HTTPS. Set it explicitly when running Express on its own. |
 | `APP_ORIGIN` | Required exact browser origin without a trailing slash. Compose defaults to `http://localhost:8080`. Production requires an HTTPS origin. |
 | `SESSION_SECRET` | Required stable secret of at least 32 random bytes for signing cookies and deriving the session credential HMAC key. Changing it invalidates existing cookies. |
