@@ -1,16 +1,18 @@
 # AWS Runtime Operations
 
-Use [AWS Deployment and HTTP Demo](../../docs/cloud_infrastructure/aws-db-initialization.md)
+Use [AWS Deployment and HTTPS Demo](../../docs/cloud_infrastructure/aws-db-initialization.md)
 for the first run. Set up the images, secrets, and RDS schema before using
-the runtime scripts. Check that `runtime.tfvars` has the intended image tags
-and Banner terms.
+the runtime scripts. The `m3` frontend and backend tags in `runtime.tfvars`
+are for the reviewed HTTPS release. Confirm those images are available before
+starting the runtime, and review the configured Banner terms.
 
 Run the commands from the project root with Bash, AWS CLI v2, Terraform 1.6
 or newer, and `jq`. The scripts use the authenticated `njit-terraform`
 profile in `us-east-1`, the expected deployment account, and the `default`
 Terraform workspace. Use the existing state. Run `terraform init` in this
 directory for a new working copy. The profile needs deployment permissions
-and access to describe, start, and stop RDS.
+and access to describe, start, and stop RDS. On first use, the deployment
+identity needs permission to create `AWSServiceRoleForCloudFrontVPCOrigin`.
 
 ## Start
 
@@ -19,15 +21,27 @@ and access to describe, start, and stop RDS.
 ```
 
 Review the saved plan from `runtime.tfvars` and type `yes` to apply it.
-The script starts RDS if needed and waits for it to become available. Use
-the frontend URL it prints. The ALB address can change between runs.
+The script starts RDS if needed and waits for it to become available. The
+VPC origin and then the distribution each need time to reach `Deployed`.
+Terraform looks up `CloudFront-VPCOrigins-Service-SG` in the project VPC after
+deployment and permits TCP 80 from that group to the internal ALB. Use the
+HTTPS frontend URL the script prints.
+
+Changing the existing ALB scheme requires replacement if a public ALB is
+still running. Expect downtime during replacement and CloudFront provisioning.
+The runtime plan guard allows deletion of the two legacy public ingress rules
+during migration.
+[AWS VPC origin prerequisites](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/private-content-vpc-origins.html)
 
 ## Stop
 
 Export any CloudWatch logs you need before stopping. Terraform removes the
 frontend, backend, and checker log groups along with the ECS services and
-runtime task definitions, ALB and target group, backend service discovery, and
-both NAT gateways, their default routes, and their Elastic IP allocations.
+runtime task definitions, CloudFront distribution, VPC origin and its ALB
+ingress rule, ALB and target group, backend service discovery, and both NAT
+gateways, their default routes, and their Elastic IP allocations. Terraform
+deletes the distribution before the VPC origin, and the VPC origin before
+the ALB. CloudFront can take several minutes to disable and delete.
 
 ```bash
 ./infrastructure/terraform/stop.sh
@@ -45,6 +59,12 @@ exit. NAT gateways and ALBs still accrue hourly charges, and AWS bills public
 IPv4 addresses whether attached or idle. Apply the idle plan to remove the
 ALB and NAT gateways and release the NAT Elastic IP allocations. RDS instance
 hours continue until RDS stops.
+
+Each start after idle creates a new `cloudfront.net` hostname. Share the new
+URL and sign in again. The browser's previous host-only cookies stay scoped
+to the retired hostname. Any outstanding verification links to it also stop
+working. Keeping the distribution would require a replacement origin during
+idle, so the runtime removes the distribution with the ALB.
 
 If you used `demo.tfvars` in the walkthrough, set `enable_runtime = false`
 there, then review and apply the plan with that file. Check that the plan
@@ -79,6 +99,7 @@ terraform -chdir=infrastructure/terraform workspace show
 
 - [ ] The project ECS cluster has zero running and pending tasks and zero
   active services. The service list is empty.
+- [ ] CloudFront no longer lists the deployment's distribution or VPC origin.
 - [ ] The project VPC has no Application Load Balancers or NAT gateways.
   A recently deleted NAT gateway can still appear briefly as `deleted`.
 - [ ] The region's Elastic IP inventory contains no runtime allocations.
@@ -98,6 +119,8 @@ db=$(terraform -chdir="$tfdir" output -raw rds_instance_identifier)
 aws ecs describe-clusters --clusters "$cluster" \
   --query '{Clusters:clusters[].{Status:status,Running:runningTasksCount,Pending:pendingTasksCount,Services:activeServicesCount},Failures:failures}'
 aws ecs list-services --cluster "$cluster" --query serviceArns
+aws cloudfront list-distributions --query 'DistributionList.Items[].[Id,DomainName,Comment]'
+aws cloudfront list-vpc-origins --query 'VpcOriginList.Items[].[Id,Arn,Status]'
 aws elbv2 describe-load-balancers \
   --query "LoadBalancers[?Type=='application' && VpcId=='$vpc'].LoadBalancerName"
 aws ec2 describe-nat-gateways --filter "Name=vpc-id,Values=$vpc" \
@@ -139,7 +162,7 @@ shutdown. A month is modeled as 730 hours.
 | --- | ---: | ---: | ---: |
 | Current idle setup, Single-AZ RDS running | $0.0213 | $0.17 | $15.58 |
 | Current idle setup, Single-AZ RDS stopped | $0.0053 | $0.04 | $3.90 |
-| Proposed Milestone 3 runtime | $0.2701 | $2.16 | $197.17 |
+| Milestone 3 HTTPS runtime | $0.1809 | $1.45 | $132.04 |
 
 Current RDS compute is $0.016/hour for MariaDB `db.t4g.micro`. With RDS
 stopped, 20 GB of gp3 storage ($2.30/month) and four retained secrets
@@ -150,22 +173,21 @@ Manager API requests, and retained logs. RDS compute resumes at restart.
 [ECR pricing](https://aws.amazon.com/ecr/pricing/),
 [Secrets Manager pricing](https://aws.amazon.com/secrets-manager/pricing/)
 
-The proposed runtime estimate assumes two frontend and two backend tasks
-across two Availability Zones, one Banner checker, and one email worker.
-It models Linux/x86 Fargate at 0.25 vCPU and 0.5 GiB per task
-($0.074055/hour total), two HTTPS ALBs with ACM, one public and one internal
-($0.045/hour), two NAT gateways ($0.090/hour), four public IPv4 addresses
-($0.020/hour), and Multi-AZ RDS with one standby ($0.032/hour). The RDS
-conversion is subject to review of an in-place Terraform plan.
+The HTTPS runtime estimate includes one frontend, one backend and one checker
+task at 0.25 vCPU and 0.5 GiB each ($0.0370/hour total), one internal ALB
+($0.0225/hour), two zonal NAT gateways ($0.090/hour), their two public IPv4
+addresses ($0.010/hour), and the Single-AZ RDS compute and retained charges.
 
-If the proposed runtime is removed after conversion and RDS is stopped, the
-modeled retained base is $6.60/month for gp3 storage and five secrets,
-including one assumed SMTP credential secret. SES adds $0.10 per 1,000
-outbound emails plus attachment data. Totals exclude SES usage, ALB capacity
-units, NAT processing, data transfer, logs, variable storage and requests,
-DNS, domain registration, taxes, discounts, and credits.
-[AWS regional pricing example](https://docs.aws.amazon.com/solutions/latest/prebid-server-deployment-on-aws/cost1.html),
-[SES pricing](https://aws.amazon.com/ses/pricing/)
+CloudFront uses pay-as-you-go. AWS includes a monthly allowance of 1 TB of
+internet data transfer out and 10 million HTTP(S) requests. Additional
+CloudFront usage, ALB capacity units, NAT processing and transfer, Cloud Map
+and its Route 53 hosted zone, logs, variable storage and requests, taxes,
+discounts, and credits are outside the estimates.
+[CloudFront pricing](https://aws.amazon.com/cloudfront/pricing/pay-as-you-go/),
+[Fargate pricing](https://aws.amazon.com/fargate/pricing/),
+[ALB pricing](https://aws.amazon.com/elasticloadbalancing/pricing/),
+[VPC pricing](https://aws.amazon.com/vpc/pricing/),
+[Cloud Map pricing](https://aws.amazon.com/cloud-map/pricing/)
 
 ## Retry an Operation
 

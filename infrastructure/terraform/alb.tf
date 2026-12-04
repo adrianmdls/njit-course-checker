@@ -1,19 +1,15 @@
-locals {
-  frontend_http_origin = var.enable_runtime ? "http://${aws_lb.frontend[0].dns_name}" : null
-}
-
 resource "aws_lb" "frontend" {
   count = var.enable_runtime ? 1 : 0
 
   name               = "${var.project_name}-alb"
-  internal           = false
+  internal           = true
   load_balancer_type = "application"
   ip_address_type    = "ipv4"
-  subnets            = aws_subnet.public[*].id
+  subnets            = aws_subnet.private_app[*].id
   security_groups    = [aws_security_group.alb.id]
 
-  xff_header_processing_mode = "append"
-  enable_xff_client_port     = false
+  # CloudFront appends the viewer address. Preserve it as the final hop.
+  xff_header_processing_mode = "preserve"
 
   tags = {
     Name = "${var.project_name}-alb"

@@ -90,6 +90,11 @@ validate_plan() {
   tf show -json "$plan_file" | jq -e --arg account "$expected_account" \
     --arg db_arn "$db_arn" --arg enabled "$enabled" '
       def runtime_address: split("[")[0];
+      # Allow the one-time removal of the old public ALB listener ingress.
+      def legacy_alb_ingress_removal:
+        .change.actions == ["delete"] and
+        (.address == "aws_vpc_security_group_ingress_rule.alb_http" or
+         .address == "aws_vpc_security_group_ingress_rule.alb_https");
       [.configuration.root_module.resources[]
         | select(any(.count_expression.references[]?;
             . == "var.enable_runtime" or . == "local.backend_enabled" or . == "local.checker_enabled"))
@@ -97,6 +102,7 @@ validate_plan() {
       | .planned_values.root_module.resources as $planned
       | [.resource_changes[]?
         | select(.mode == "managed" and .change.actions != ["no-op"])
+        | select(legacy_alb_ingress_removal | not)
         | (.address | runtime_address) as $address
         | select(($runtime | index($address)) == null or
             ($enabled == "false" and .change.actions != ["delete"]))

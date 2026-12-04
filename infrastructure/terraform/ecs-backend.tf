@@ -54,27 +54,27 @@ resource "aws_ecs_task_definition" "backend" {
     image     = "${aws_ecr_repository.backend.repository_url}:${var.backend_image_tag}"
     essential = true
     user      = "node"
-    portMappings = concat([{
+    portMappings = [{
       containerPort = 3000
       hostPort      = 3000
       protocol      = "tcp"
-      }], local.checker_enabled ? [{
+      }, {
       containerPort = local.checker_ingest_port
       hostPort      = local.checker_ingest_port
       protocol      = "tcp"
-    }] : [])
+    }]
     environment = concat([
-      # Use the existing HTTP-compatible app mode for the temporary demo.
-      { name = "APP_ENV", value = "development" },
-      { name = "APP_ORIGIN", value = local.frontend_http_origin },
+      { name = "APP_ENV", value = "production" },
+      { name = "APP_ORIGIN", value = local.frontend_https_origin },
+      { name = "EMAIL_ENABLED", value = "false" },
       { name = "PORT", value = "3000" },
+      { name = "PRIVATE_CHECKER_PORT", value = tostring(local.checker_ingest_port) },
       { name = "DB_HOST", value = aws_db_instance.database.address },
       { name = "DB_PORT", value = tostring(aws_db_instance.database.port) },
       { name = "DB_NAME", value = aws_db_instance.database.db_name },
       { name = "DB_TLS_CA_FILE", value = "/app/rds-ca.pem" },
       ], local.checker_enabled ? [
       { name = "SEARCH_TERMS", value = jsonencode(var.checker_terms) },
-      { name = "PRIVATE_CHECKER_PORT", value = tostring(local.checker_ingest_port) },
     ] : [])
     secrets = concat([
       { name = "DB_USER", valueFrom = "${aws_secretsmanager_secret.database_app.arn}:username::" },

@@ -14,13 +14,13 @@ output "ecs_backend_service_name" {
 }
 
 output "alb_dns_name" {
-  description = "DNS name of the internet-facing frontend ALB."
+  description = "DNS name of the internal frontend ALB."
   value       = var.enable_runtime ? aws_lb.frontend[0].dns_name : null
 }
 
 output "frontend_url" {
-  description = "HTTP URL of the frontend through the ALB."
-  value       = local.frontend_http_origin
+  description = "Public HTTPS URL of the frontend through CloudFront."
+  value       = local.frontend_https_origin
 }
 
 output "frontend_repository_url" {

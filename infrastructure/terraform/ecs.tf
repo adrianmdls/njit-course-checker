@@ -42,9 +42,12 @@ resource "aws_ecs_task_definition" "frontend" {
       { name = "API_UPSTREAM", value = "backend.${local.backend_dns_namespace}:3000" },
       { name = "API_RESOLVER", value = "169.254.169.253" },
       { name = "API_SCHEME", value = "http" },
-      { name = "API_HOST", value = aws_lb.frontend[0].dns_name },
+      { name = "API_HOST", value = aws_cloudfront_distribution.frontend[0].domain_name },
       { name = "ALB_REAL_IP_DIRECTIVES", value = join("\n    ", [
-        for subnet in aws_subnet.public : "set_real_ip_from ${subnet.cidr_block};"
+        for subnet in aws_subnet.private_app : "set_real_ip_from ${subnet.cidr_block};"
+      ]) },
+      { name = "ALB_TRUSTED_NETWORKS", value = join("\n    ", [
+        for subnet in aws_subnet.private_app : "${subnet.cidr_block} 1;"
       ]) },
     ]
     logConfiguration = {
@@ -101,6 +104,7 @@ resource "aws_ecs_service" "frontend" {
     aws_route_table_association.public,
     aws_route_table_association.private_app,
     aws_route.private_app_default,
+    aws_vpc_security_group_ingress_rule.alb_from_cloudfront,
     aws_vpc_security_group_ingress_rule.frontend_from_alb,
     aws_vpc_security_group_egress_rule.alb_to_frontend,
     aws_vpc_security_group_egress_rule.frontend_https,

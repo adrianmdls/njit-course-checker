@@ -1,9 +1,14 @@
-# AWS Deployment and HTTP Demo
+# AWS Deployment and HTTPS Demo
 
-This guide runs the IT 342 demo with email disabled. The ALB serves HTTP and
-the app uses `APP_ENV=development`. Use disposable credentials because HTTP
-exposes passwords and cookies in transit. The backend still uses verified TLS
+This guide runs the IT 342 demo with email disabled. Browsers connect over
+HTTPS to the AWS-generated CloudFront hostname. The backend uses
+`APP_ENV=production` and the exact HTTPS origin. AWS fixes the default
+`*.cloudfront.net` viewer certificate to the `TLSv1` security policy. Accepting
+that minimum is an exception for this academic demo. Use disposable accounts.
+CloudFront to the ALB, ALB to Nginx, and Nginx to Express use private HTTP.
+The checker also uses private HTTP on port 3002. The backend uses verified TLS
 to RDS.
+[AWS viewer certificate settings](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/DownloadDistValuesGeneral.html#DownloadDistValuesSecurityPolicy)
 
 Run the commands from the project root in one Bash session. Install Terraform
 1.6 or newer, AWS CLI v2, Docker Buildx with `linux/amd64` support, `jq`,
@@ -63,8 +68,9 @@ MariaDB instance runs in one AZ and uses the VPC-local route.
 Build all four images from the same reviewed source revision. Match the
 frontend tag in `demo.tfvars` and use the Terraform output for the initializer
 image. The immutable backend repository holds the backend, checker, and
-initializer images under separate tags. The checked-in `runtime.tfvars` tags
-refer to a prior demo. Verify them before using the runtime scripts.
+initializer images under separate tags. The runtime scripts expect the `m3`
+frontend and backend tags from the HTTPS release. Verify the actual release
+tags before using the runtime scripts.
 
 ```bash
 frontend_repo=$(tf output -raw frontend_repository_url)
@@ -155,8 +161,9 @@ aws rds wait db-instance-available --db-instance-identifier "$db"
 
 Set `enable_runtime = true` in `demo.tfvars`, keep both backend and checker tags
 `null` for initial deployment, and [plan and apply](#create-the-aws-resources).
-This starts the ALB, frontend service, and one NAT gateway per application AZ.
-The ALB can serve the frontend during initialization.
+This starts CloudFront, the internal ALB, the frontend service, and one NAT
+gateway per application AZ. CloudFront can serve the frontend during
+initialization.
 
 Launch the standalone initializer in a private application subnet using the
 backend security group. It reaches AWS services via NAT and RDS over TCP 3306
@@ -202,13 +209,19 @@ same release's initializer and backend for the fresh schema and permissions.
 
 Set `backend_image_tag` to the published backend tag, keep
 `checker_image_tag = null` for a first deployment, and [plan and apply](#create-the-aws-resources).
-Terraform sets `APP_ORIGIN` from the ALB URL and configures the backend with
-the RDS DNS name and `DB_TLS_CA_FILE=/app/rds-ca.pem`. The public ALB sends
-requests to frontend tasks in private subnets. Nginx finds the backend through
-Cloud Map at `backend.<project_name>.internal`. The frontend alone reaches
-port 3000 through its security group. The backend and initializer
-reach RDS on port 3306 using the backend security group. Replacing the single
-backend task can briefly interrupt the API, including while DNS updates.
+Terraform sets `APP_ORIGIN` from the distribution's HTTPS URL and configures
+the backend with the RDS DNS name and `DB_TLS_CA_FILE=/app/rds-ca.pem`.
+CloudFront accepts HTTPS only and forwards viewer headers, cookies and query
+strings with the managed `AllViewerAndCloudFrontHeaders-2022-06` policy.
+The managed `CachingDisabled` policy prevents caching at the edge. The ALB
+accepts port 80 from the AWS-managed VPC-origin security group and forwards
+requests to Nginx in private subnets. Nginx accepts the viewer protocol and
+the final CloudFront-appended IPv4 or IPv6 address only through the ALB,
+overwrites forwarding headers and passes the canonical CloudFront hostname.
+Express trusts the single Nginx hop. Nginx finds the backend through Cloud Map
+at `backend.<project_name>.internal`, and only the frontend security group
+reaches port 3000. Replacing the single backend task can briefly interrupt
+the API, including while DNS updates.
 
 ```bash
 url=$(tf output -raw frontend_url)
@@ -219,8 +232,9 @@ Expect HTTP `200` with `{"status":"ok","database":"connected"}`. Open the exact
 `frontend_url` in a browser, register with disposable credentials, log in,
 reload to verify the session, and log out.
 
-Check that the public ALB returns `404` for both mixed-case checker routes and
-for a bearer header on an ordinary API route. Use the fixture token below.
+Check that requests through CloudFront return `404` for both mixed-case
+checker routes and for a bearer header on an ordinary API route. Use the
+fixture token below.
 
 ```bash
 curl -sS -o /dev/null -w '%{http_code}\n' "$url/Api/Internal/Sync/Targets"
@@ -235,7 +249,7 @@ Set `backend_image_tag` to a release that supports `PRIVATE_CHECKER_PORT`,
 `checker_image_tag` to the published checker tag, and `checker_terms` to one
 or two distinct [Banner terms](../operations.md#banner-term-codes). After
 deployment approval, [plan and apply](#create-the-aws-resources) the backend
-and checker changes together. Terraform enables port 3002 on the backend
+and checker changes together. Terraform keeps port 3002 enabled on the backend
 and directs the checker to `http://backend.<project_name>.internal:3002`.
 The checker security group is the only source allowed on that port. The
 shared bearer token and ingestion data travel in plaintext on this private
@@ -253,7 +267,7 @@ a scheduled slot. With no watches, regular work runs at :00 and :30 New York
 time. Once a sync returns sections, log in to the frontend and search the
 synced term and department. Confirm the results include saved sections and
 their last-seen times. Empty snapshots can succeed, so use a pair with
-sections for this check. Repeat the health and public ALB checks after the
+sections for this check. Repeat the health and CloudFront checks after the
 backend rolls out.
 
 The checker cursor is local to the ECS task. Replacements restart regular
@@ -288,11 +302,39 @@ See [AWS Runtime Operations](../../infrastructure/terraform/README.md#stop)
 to shut down the runtime and stop RDS. Use the manual steps there if you
 started the walkthrough with `demo.tfvars` instead of the runtime scripts.
 
+## Live AWS Acceptance Checklist
+
+- [ ] Confirm the VPC origin and distribution are `Deployed`. Check that
+  the ALB is internal in both private application subnets, its target is
+  healthy, and its only ingress is TCP 80 from the managed VPC-origin group.
+  Verify a direct HTTP request to the ALB fails from outside the VPC and from
+  a VPC client without the CloudFront source group. Use short timeouts.
+- [ ] Use the `frontend_url` output to verify the certificate and HTTPS. Run
+  `curl -v "$url/"` and record the TLS protocol actually negotiated. Check
+  that `http://${url#https://}/` is rejected. The viewer policy permits
+  older TLS clients under the demo exception.
+- [ ] Register and sign in with disposable accounts in separate browser
+  profiles. Verify the `__Host-njit.sid` cookie is Secure, HttpOnly, and
+  SameSite=Lax, with path `/` and no Domain. Reload a deep SPA route and verify
+  the session remains isolated. Check `/api/auth/me` and watchlists with both
+  accounts and without a cookie. Authenticated responses must be fresh and
+  must never return a different user's data or a CloudFront cache hit.
+- [ ] Check that wrong or absent `Origin` and CSRF headers reject writes.
+  Compare the frontend access logs with known IPv4 and IPv6 viewer addresses.
+  Verify viewer-supplied forwarding headers cannot change the scheme or the IP
+  recorded in those logs.
+  Search courses and add and remove a watch through the HTTPS URL.
+- [ ] Repeat the ingestion-path and bearer-header denial checks above.
+  Confirm a scheduled checker sync succeeds over Cloud Map on port 3002.
+- [ ] Verify the idle plan removes the distribution and VPC origin, ECS
+  services, ALB, NAT gateways and their public IPs. Follow the runtime
+  shutdown checklist to confirm completion and database retention.
+
 ## Final Milestone
 
 The checked-in demo has one frontend task, one backend task, one checker
 task, and Single-AZ RDS when fully running. The final IT 342 deployment still
-needs verification or MFA, production HTTPS, billing alerts, and evidence of
+needs verification or MFA and evidence of
 availability and recovery, including the required two load-balanced replicas
 for the containerized path. The app supports verification and notification
 email, while this Terraform has no worker service or SMTP secret setup.

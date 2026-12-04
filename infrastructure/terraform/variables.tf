@@ -17,9 +17,9 @@ variable "enable_runtime" {
 }
 
 variable "frontend_image_tag" {
-  description = "ECR tag for the frontend image. The initializer-only workflow defaults to the existing m1 image."
+  description = "ECR tag for the frontend image with CloudFront proxy support."
   type        = string
-  default     = "m1"
+  default     = "m3"
   nullable    = false
 
   validation {
