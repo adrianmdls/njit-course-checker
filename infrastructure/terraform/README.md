@@ -64,8 +64,8 @@ The email worker stays at one task to preserve the single consumer and its
 database advisory lock. Both services use stop-before-start deployments. The
 backend shares the database session store, signing secret, verification token
 encryption key and CloudFront origin across replicas. In-memory rate limits
-apply independently to each backend task. RDS remains Single-AZ, so a database
-outage can affect both backend replicas.
+apply independently to each backend task. Both backend replicas use the same
+RDS endpoint.
 
 Cloud Map uses the backend task health and publishes both healthy task IPs
 under the existing private DNS name. Nginx refreshes cached answers after
@@ -100,6 +100,91 @@ health checks requires recreating the backend Cloud Map service.
    open the link. Trigger a controlled watched-seat notification and confirm
    receipt. Record the ECS replacement times and the first successful app,
    checker and email probes after the stops.
+
+## Convert the existing RDS instance to Multi-AZ
+
+Perform this persistent change in an approved maintenance window, separately
+from the schema migration. Coordinate with other operators so that Terraform
+and the runtime scripts run one operation at a time.
+
+1. Verify the AWS account, `us-east-1` region, `default` Terraform workspace,
+   and instance identifier using the [operator checklist](#operator-shutdown-checklist).
+   Describe the instance and record its status, endpoint, primary AZ, subnet
+   group, maintenance window, and pending modifications. Confirm the existing
+   instance has two active database subnets in distinct AZs and resolve any
+   unrelated pending DB changes before proceeding.
+2. If RDS is stopped, start it in the approved window with
+   `aws rds start-db-instance --db-instance-identifier "$db"` and wait with
+   `aws rds wait db-instance-available --db-instance-identifier "$db"`.
+   Confirm automated backup retention and the latest restorable time. Set
+   `snapshot` to a unique pre-conversion snapshot identifier, then run
+   `aws rds create-db-snapshot --db-instance-identifier "$db" --db-snapshot-identifier "$snapshot"`
+   and `aws rds wait db-snapshot-available --db-snapshot-identifier "$snapshot"`.
+3. Save a fresh, refreshed plan specifically for this persistent change.
+   Run these commands from the repository root with the verified AWS profile.
+   Keep the saved plan private because it can contain sensitive values.
+
+   ```bash
+   umask 077
+   plan_dir=$(mktemp -d)
+   plan_file="$plan_dir/rds-multi-az.tfplan"
+   terraform -chdir=infrastructure/terraform plan -input=false -lock-timeout=60s \
+     -var-file=idle.tfvars -target=aws_db_instance.database -out="$plan_file"
+   terraform -chdir=infrastructure/terraform show "$plan_file"
+   ```
+
+4. Require one managed resource action, an in-place update of
+   `aws_db_instance.database` from `multi_az = false` to `true` with deletion
+   protection still enabled. Terraform reads the current primary AZ from
+   RDS. Stop on any replacement, deletion, or extra change. The targeted
+   plan includes the DB dependencies and scopes this one-time maintenance
+   operation. Both protections stay enabled, and the normal start and stop
+   scripts continue to reject persistent resource changes.
+5. Obtain approval for the exact saved plan, recheck account and workspace,
+   then apply it directly with
+   `terraform -chdir=infrastructure/terraform apply -input=false -lock-timeout=60s "$plan_file"`.
+   With the default `apply_immediately = false`, keep RDS running through
+   the scheduled maintenance window. RDS can report `available` before a
+   pending conversion begins. Monitor its events and pending modifications
+   until the change finishes. The conversion can temporarily increase I/O
+   latency and affect database performance.
+   [AWS conversion procedure](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.Migrating.html)
+6. Confirm RDS is `available`, `MultiAZ` is `true`, the primary and
+   secondary AZs are distinct, and the endpoint and deletion protection
+   match the baseline. From the private network, use the RDS CA and hostname
+   verification to connect over TLS with the app and worker credentials.
+   Check representative existing data and the worker's expected grants
+   without printing credentials. Review a fresh untargeted plan for the
+   intended runtime or idle configuration and confirm RDS has no pending
+   Terraform changes. Resolve other persistent prerequisites separately
+   before using the normal runtime scripts. Remove the saved plan when the
+   operation is complete.
+
+### Database failover and recovery
+
+RDS synchronously replicates writes to a standby in another AZ and manages
+failover. Applications keep the same RDS DNS endpoint, which AWS updates to
+point to the promoted primary. Existing connections can drop and in-flight
+requests can fail. The standby serves failover only.
+[AWS Multi-AZ DB instances](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZSingleStandby.html),
+[AWS failover behavior](https://docs.aws.amazon.com/AmazonRDS/latest/UserGuide/Concepts.MultiAZ.Failover.html)
+
+The backend's mysql2 pool opens new TLS connections to the configured DNS
+hostname as needed after failed connections are discarded. Subsequent
+requests can recover once DNS and the new primary are reachable. In-flight
+requests and transactions can fail and require callers to handle their
+outcome. The backend readiness check validates database access and caches its
+result for 10 seconds. ECS can replace an unhealthy worker, which reacquires
+the database lock and resumes eligible outbox jobs.
+
+Use ECS task replacement for the milestone recovery demonstration. For an
+optional, separately approved RDS test, record the healthy baseline and
+continuously probe a database-backed read and `/api/ready` during a quiet
+window. On the verified Multi-AZ instance, use
+`aws rds reboot-db-instance --db-instance-identifier "$db" --force-failover`.
+Record interruptions and recovery time. Check RDS events and `available`
+status, then confirm the primary AZ changed, the endpoint stayed the same,
+and TLS, existing data, backend readiness, and worker processing recovered.
 
 ## Stop
 
@@ -182,8 +267,8 @@ terraform -chdir=infrastructure/terraform workspace show
 - [ ] RDS is `stopped` when appropriate. Record the reported automatic
   restart timestamp after the stop completes.
 - [ ] The database and required persistent resources are present in the idle
-  plan, Terraform state, and AWS inventory. Confirm RDS deletion protection
-  remains enabled.
+  plan, Terraform state, and AWS inventory. Confirm RDS Multi-AZ and deletion
+  protection remain enabled.
 
 ```bash
 tfdir=infrastructure/terraform
@@ -203,7 +288,7 @@ aws ec2 describe-nat-gateways --filter "Name=vpc-id,Values=$vpc" \
 aws ec2 describe-addresses \
   --query "Addresses[].{Allocation:AllocationId,Association:AssociationId,Name:Tags[?Key=='Name'].Value | [0],Project:Tags[?Key=='Project'].Value | [0]}"
 aws rds describe-db-instances --db-instance-identifier "$db" \
-  --query 'DBInstances[0].{Status:DBInstanceStatus,AutoRestart:AutomaticRestartTime,DeletionProtection:DeletionProtection}'
+  --query 'DBInstances[0].{Status:DBInstanceStatus,AutoRestart:AutomaticRestartTime,MultiAZ:MultiAZ,DeletionProtection:DeletionProtection}'
 terraform -chdir="$tfdir" state list
 ```
 
@@ -236,18 +321,26 @@ shutdown. A month is modeled as 730 hours.
 | Commit 5 idle, Single-AZ RDS stopped | $0.0070 | $0.06 | $5.10 |
 | Commit 5 runtime, four tasks and Single-AZ RDS | $0.1949 | $1.56 | $142.25 |
 | Commit 6 runtime, six tasks and Single-AZ RDS | $0.2195 | $1.76 | $160.27 |
-| Planned final runtime, six tasks and Multi-AZ RDS | $0.2387 | $1.91 | $174.25 |
+| Final runtime, six tasks and Multi-AZ RDS | $0.2387 | $1.91 | $174.25 |
+| Idle, Multi-AZ RDS running | $0.0421 | $0.34 | $30.76 |
+| Idle, Multi-AZ RDS stopped | $0.0101 | $0.08 | $7.40 |
 
-The $5.10 monthly stopped baseline exceeds the existing $5.00 monthly cost
-budget by $0.10 before demo runtime or other billable usage. Budget for the
-retained storage and secrets even in a month with no demo runs.
+The $7.40 Multi-AZ stopped baseline exceeds the existing $5.00 monthly budget
+by $2.40. One eight-hour demo with RDS stopped for the rest of the modeled
+month brings the estimate to $9.23 before usage charges and any automatic
+restart. For intermittent demos, use a $15 monthly budget with a $12 actual
+spend alert and a $15 forecast alert. Continuous runtime needs a separate
+budget decision.
 
 MariaDB `db.t4g.micro` compute is $0.016/hour Single-AZ and $0.032/hour
 Multi-AZ. The 20 GiB gp3 allocation costs $2.30/month Single-AZ and
 $4.60/month Multi-AZ. Seven retained secrets, including the RDS-managed
-master, cost $2.80/month. Add billable backups and snapshots,
+master, cost $2.80/month. Stopping RDS pauses instance compute charges.
+Storage and any billable backups and snapshots continue to accrue charges.
+Other charges include
 ECR image storage (about $0.10/GB-month), S3 storage and requests, Secrets
-Manager API requests, and retained logs. RDS compute resumes at restart.
+Manager API requests, and retained logs. RDS automatically restarts after
+seven consecutive days stopped, and compute charges resume.
 [RDS regional price list](https://pricing.us-east-1.amazonaws.com/offers/v1.0/aws/AmazonRDS/current/us-east-1/index.json),
 [ECR pricing](https://aws.amazon.com/ecr/pricing/),
 [Secrets Manager pricing](https://aws.amazon.com/secrets-manager/pricing/)

@@ -451,10 +451,12 @@ started the walkthrough with `demo.tfvars` instead of the runtime scripts.
 
 ## Final Milestone
 
-The checked-in demo uses one task each for the frontend, backend, checker, and
-email worker, with Single-AZ RDS. The final IT 342 deployment is planned to
-use two frontend replicas, two backend replicas, one checker and one email
-worker, with Multi-AZ RDS. The final demonstration needs live verification,
-notification, availability, and recovery evidence.
+The final IT 342 configuration uses two frontend replicas, two backend
+replicas, one checker, one email worker, and Multi-AZ RDS. Follow the
+[separately approved RDS conversion procedure](../../infrastructure/terraform/README.md#convert-the-existing-rds-instance-to-multi-az)
+before the final demo. Schedule the schema migration separately. Collect live
+verification, notification, and availability evidence, and use
+[ECS task replacement](../../infrastructure/terraform/README.md#demonstrate-task-replacement)
+for the recovery demonstration.
 
 See the [IT 342 architecture diagram](IT%20342%20Architecture%20Diagram.drawio).
