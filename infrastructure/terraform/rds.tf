@@ -17,6 +17,7 @@ resource "aws_db_instance" "database" {
   parameter_group_name = "default.mariadb11.8"
   instance_class       = "db.t4g.micro"
   multi_az             = true
+  apply_immediately    = var.rds_apply_immediately
   allocated_storage    = 20
   storage_type         = "gp3"
   storage_encrypted    = true

@@ -16,6 +16,13 @@ variable "enable_runtime" {
   default     = false
 }
 
+variable "rds_apply_immediately" {
+  description = "Apply RDS modifications immediately instead of during the next maintenance window."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "enable_email" {
   description = "Enable email verification and the SES-backed worker when the backend runtime is enabled."
   type        = bool
