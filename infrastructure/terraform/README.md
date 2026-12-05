@@ -299,14 +299,13 @@ trigger when spend exceeds the listed threshold.
 
 | Budget | Monthly amount | Actual alerts | Forecast alerts |
 | --- | ---: | --- | --- |
-| My Monthly Cost Budget | $5.00 | 85% ($4.25), 100% ($5.00) | 100% ($5.00) |
+| My Monthly Cost Budget | $15.00 | 80% ($12.00), 100% ($15.00) | 100% ($15.00) |
 | My Zero-Spend Budget | $1.00 | $0.01 in actual spend | None |
 
 The monthly cost budget uses unblended cost and excludes credits and refunds.
-The zero-spend budget includes them. At verification, both reported $1.217
-actual month-to-date and $4.933 forecast at month-end. All four alerts go to
-the same configured billing email contact. Neither budget has configured
-actions. Notifications can lag, and spending can exceed the budget.
+The zero-spend budget includes them. All four alerts go to the same configured
+billing email contact. Neither budget has configured actions. Notifications can
+lag, and spending can exceed the budget.
 [AWS Budgets](https://docs.aws.amazon.com/cost-management/latest/userguide/bcm-lite-view-budget.html)
 
 ## Infrastructure cost estimates
@@ -325,12 +324,10 @@ shutdown. A month is modeled as 730 hours.
 | Idle, Multi-AZ RDS running | $0.0421 | $0.34 | $30.76 |
 | Idle, Multi-AZ RDS stopped | $0.0101 | $0.08 | $7.40 |
 
-The $7.40 Multi-AZ stopped baseline exceeds the existing $5.00 monthly budget
-by $2.40. One eight-hour demo with RDS stopped for the rest of the modeled
-month brings the estimate to $9.23 before usage charges and any automatic
-restart. For intermittent demos, use a $15 monthly budget with a $12 actual
-spend alert and a $15 forecast alert. Continuous runtime needs a separate
-budget decision.
+The $7.40 Multi-AZ stopped baseline and the $9.23 estimate for one eight-hour
+demo with RDS stopped for the rest of the modeled month are both within the
+$15.00 monthly budget before usage charges and any automatic restart.
+Continuous runtime needs a separate budget decision.
 
 MariaDB `db.t4g.micro` compute is $0.016/hour Single-AZ and $0.032/hour
 Multi-AZ. The 20 GiB gp3 allocation costs $2.30/month Single-AZ and
