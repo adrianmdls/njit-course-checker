@@ -537,8 +537,7 @@ reporting `ready` from `/api/ready`.
 The December 6–7, 2026 AWS run exercised the real NJIT Banner API. The
 scheduled checker synchronized Spring 2027 Accounting, and the verified demo
 account could use the protected dashboard and make database-backed API
-requests. The verification API returned HTTP 204 and Gmail confirmed
-delivery. Gmail classified the verification and availability emails as Spam.
+requests. The verification API returned HTTP 204.
 
 | Check | Recorded result |
 | --- | --- |
@@ -558,6 +557,25 @@ matched the restored local record.
 
 The authenticated unverified HTTP 403 and deduplication across later
 synchronization cycles were outside the captured validation.
+
+## Deployment closeout · December 7, 2026
+
+The AWS runtime was deployed and validated December 6–7 (Eastern time).
+Amazon SES remained in sandbox mode. The verification and watchlist
+availability emails both reached NJIT Gmail, which placed them in Spam.
+The delivery receipts establish mailbox delivery. Inbox placement was not
+demonstrated.
+
+ECS automatically replaced a frontend task and a backend task at fixed
+replica counts. Both tiers ran across two Availability Zones, and MariaDB
+was configured with an RDS Multi-AZ standby. AZ failure recovery, dynamic
+horizontal autoscaling, and RDS failover were outside the validation scope.
+
+After testing on December 7, the runtime was intentionally torn down to
+control costs. The shutdown removed CloudFront, the internal ALB, both NAT
+gateways, and the ECS runtime services. It stopped RDS and retained its
+data, Multi-AZ configuration, and backups. The ECR images and foundational
+infrastructure were retained. The former demo URL is intentionally offline.
 
 ## Security, cost, availability and scaling decisions
 
