@@ -1,10 +1,11 @@
 # AWS Runtime Operations
 
-Use [AWS Deployment and HTTPS Demo](../../docs/cloud_infrastructure/aws-db-initialization.md)
-for the first run. Set up the images, secrets, and RDS schema before using
-the runtime scripts. `runtime.tfvars` uses `m3` for the HTTPS frontend and
-`m3-email` for both the backend and worker. Confirm the release images are
-available and review the Banner terms. Complete the
+Use the [IT 342 AWS deployment guide](../../docs/cloud_infrastructure/aws-db-initialization.md)
+to choose fresh installation, migration, or restoration. The runtime
+scripts reuse the established Terraform state, ECR images, Secrets Manager
+versions, and RDS schema. The validated tags were `m3` for the frontend,
+`m3-email` for the backend and worker, and `m3-checker` for the checker.
+The one-shot initializer definition used `m3-db-init`. Complete the
 [SES sandbox prerequisites](../../docs/cloud_infrastructure/aws-db-initialization.md#enable-ses-sandbox-email)
 before starting the email-enabled runtime.
 
@@ -67,44 +68,76 @@ encryption key and CloudFront origin across replicas. In-memory rate limits
 apply independently to each backend task. Both backend replicas use the same
 RDS endpoint.
 
-Cloud Map uses the backend task health and publishes both healthy task IPs
-under the existing private DNS name. Nginx refreshes cached answers after
-10 seconds. The checker opens a fresh connection per call and resumes on a
-later scheduled call after a transient connection failure. DNS propagation and
-cached records can cause delays or brief request failures during replacement.
-
-If the previous runtime is active, shut it down using the normal idle
-procedure before the first start with this configuration. Enabling custom
-health checks requires recreating the backend Cloud Map service.
+Cloud Map publishes private A records for ECS registrations under
+`backend.<project_name>.internal` and
+`email-worker.<project_name>.internal`. The live milestone services reported
+no independent or custom health check configuration. Terraform declares
+custom-health blocks. For the recorded run, use ECS container health for
+backend and worker health, and Cloud Map for registration-to-task matching.
+Nginx refreshes cached backend answers after 10 seconds. DNS convergence and
+cached records can cause brief failures during task replacement.
 
 ## Demonstrate task replacement
 
-1. Wait for both application services to stabilize. Use ECS service and task
-   descriptions to record both healthy task ARNs, private IPs and Availability
-   Zones for each service. Expect one task in each of `us-east-1a` and
-   `us-east-1b`. Use ALB target health and Cloud Map instance health to match
-   the frontend and backend IPs respectively. Check backend DNS from inside
-   the VPC.
-2. Sign in through CloudFront and continuously probe the page, `/api/health`
-   and `/api/auth/me` with the signed-in browser session. Stop one frontend
-   task in ECS. Record request results and timestamps, then verify that a
-   replacement task appears, both ALB targets are healthy and AZ balance is
-   restored.
-3. With the same browser session, stop one backend task and continue the
-   probes. Verify the same user stays signed in on successful responses.
-   Record any errors, timeouts and recovery delays. Check for a new backend
-   task ARN and wait for both healthy Cloud Map IPs, DNS convergence and AZ
-   balance.
-4. Confirm a scheduled checker sync succeeds over port 3002 after replacement.
-   Use an SES sandbox-verified recipient to request a verification email and
-   open the link. Trigger a controlled watched-seat notification and confirm
-   receipt. Record the ECS replacement times and the first successful app,
-   checker and email probes after the stops.
+1. Record the service counts, task IDs, private IPs and AZ placement.
+   Verify both frontend ALB targets are healthy, both backend containers
+   are healthy, their registrations match Cloud Map, and RDS is available
+   and Multi-AZ.
+2. Sign in through CloudFront. Sample `/api/health`, `/api/ready` and
+   `/api/auth/me`. In an approved test, stop one frontend task and let ECS
+   replace it. Continue sampling until both current targets are healthy,
+   the retired target has deregistered, the original task has stopped, and
+   the service is back to two replicas in separate AZs.
+3. Repeat for one backend task after full frontend recovery. Check both
+   backend containers and match Cloud Map registrations to their task IDs
+   and IPs. Use the same browser session throughout.
+4. Confirm all four service counts, HTTPS health and readiness, the
+   authenticated database-backed search, and a scheduled Banner sync
+   after recovery.
+
+### Recorded recovery results
+
+On December 7, 2026 (EST), the ECS scheduler replaced one task in each
+service. Both replacements ran in `us-east-1b`. The original `us-east-1a`
+replica stayed running in each service.
+
+| Service | Stop request (EST) | Original task → replacement task | Replacement running | Full readiness | Successful / failed requests |
+| --- | --- | --- | ---: | ---: | ---: |
+| Frontend | 01:29:13 | `e33f1a26248d4370bc5f72feaf14f651` → `675e9f255848431082a6c6c3b361d54a` | 71.4 s | 402.1 s | 561 / 0 |
+| Backend | 01:37:06 | `4fb482f27bd348ef9045ed221c567fb9` → `dfa95879245e41b78c90c42a70fe2378` | 39.4 s | 67.7 s | 101 / 0 |
+
+Replacement startup is measured from the stop request to ECS
+`startedAt`. Full readiness includes two running replicas in separate AZs,
+the tier's health checks and the original task reaching `STOPPED`. Both
+current frontend ALB targets were healthy after 74.0 s. The frontend full
+readiness time includes draining and deregistration of the original target.
+For the backend, both containers were healthy and Cloud Map matched the
+current task IDs and IPs.
+
+All 662 sampled requests succeeded. The original authenticated session
+remained usable at the sampled times. The longest gaps in browser session
+sampling were 32.1 s for frontend recovery and 4.7 s for backend recovery.
+The result demonstrates automatic replacement at fixed desired counts.
+Continuous zero downtime, AZ loss, RDS failover and automatic horizontal
+scaling were outside the test scope.
+
+Final desired and running counts were 2 frontend, 2 backend, 1 checker and
+1 worker, with zero pending. Public health and readiness returned HTTP 200,
+and the original session returned three Spring 2027 ACCT 215 sections.
+RDS stayed available and Multi-AZ. The unchanged checker synchronized
+17 ACCT sections at 01:45:00 EST after both recoveries.
+
+The private `ecs-recovery/` evidence includes `recovery-summary.json`,
+`final-banner-sync.json`, the per-tier AWS timelines, and the timestamped
+public and browser probe logs. See the
+[milestone audit](../../docs/cloud_infrastructure/aws-db-initialization.md#milestone-3-rubric-audit)
+for the evidence bundle path.
 
 ## Convert the existing RDS instance to Multi-AZ
 
-Perform this persistent change in an approved maintenance window, separately
-from the schema migration. Coordinate with other operators so that Terraform
+The milestone database already uses Multi-AZ. This maintenance procedure
+applies to an older Single-AZ instance. Schedule the conversion in an
+approved maintenance window, separately from the schema migration. Coordinate with other operators so that Terraform
 and the runtime scripts run one operation at a time.
 
 1. Verify the AWS account, `us-east-1` region, `default` Terraform workspace,
@@ -294,8 +327,9 @@ terraform -chdir="$tfdir" state list
 
 ## Billing alerts
 
-AWS Budgets verified on December 4, 2026. Both budgets cover the account and
-trigger when spend exceeds the listed threshold.
+The restoration evidence reconfirmed the following account-wide AWS Budgets
+alerts on December 6, 2026 (EST). Each alert triggers when spend exceeds the
+listed threshold.
 
 | Budget | Monthly amount | Actual alerts | Forecast alerts |
 | --- | ---: | --- | --- |
@@ -305,21 +339,20 @@ trigger when spend exceeds the listed threshold.
 The monthly cost budget uses unblended cost and excludes credits and refunds.
 The zero-spend budget includes them. All four alerts go to the same configured
 billing email contact. Neither budget has configured actions. Notifications can
-lag, and spending can exceed the budget.
+lag, and spending can exceed the budget. The recorded forecast and
+zero-spend alarms were active.
 [AWS Budgets](https://docs.aws.amazon.com/cost-management/latest/userguide/bcm-lite-view-budget.html)
 
 ## Infrastructure cost estimates
 
-On-demand estimates for `us-east-1` in USD. The eight-hour demo includes a
-prorated share of monthly storage and secret charges, which continue after
-shutdown. A month is modeled as 730 hours.
+Milestone planning estimates for `us-east-1` in USD. The figures model
+on-demand rates and exclude metered usage listed below. Actual billed
+charges are recorded separately in the private billing evidence. The
+eight-hour demo includes a prorated share of storage and secret charges,
+which continue after shutdown. A month is modeled as 730 hours.
 
 | Scenario | Hourly | 8 hours | 730-hour month |
 | --- | ---: | ---: | ---: |
-| Commit 5 idle, Single-AZ RDS running | $0.0230 | $0.18 | $16.78 |
-| Commit 5 idle, Single-AZ RDS stopped | $0.0070 | $0.06 | $5.10 |
-| Commit 5 runtime, four tasks and Single-AZ RDS | $0.1949 | $1.56 | $142.25 |
-| Commit 6 runtime, six tasks and Single-AZ RDS | $0.2195 | $1.76 | $160.27 |
 | Final runtime, six tasks and Multi-AZ RDS | $0.2387 | $1.91 | $174.25 |
 | Idle, Multi-AZ RDS running | $0.0421 | $0.34 | $30.76 |
 | Idle, Multi-AZ RDS stopped | $0.0101 | $0.08 | $7.40 |
@@ -329,9 +362,8 @@ demo with RDS stopped for the rest of the modeled month are both within the
 $15.00 monthly budget before usage charges and any automatic restart.
 Continuous runtime needs a separate budget decision.
 
-MariaDB `db.t4g.micro` compute is $0.016/hour Single-AZ and $0.032/hour
-Multi-AZ. The 20 GiB gp3 allocation costs $2.30/month Single-AZ and
-$4.60/month Multi-AZ. Seven retained secrets, including the RDS-managed
+The estimate allocates $0.032/hour to Multi-AZ `db.t4g.micro` compute and
+$4.60/month to the 20 GiB Multi-AZ gp3 allocation. Seven retained secrets, including the RDS-managed
 master, cost $2.80/month. Stopping RDS pauses instance compute charges.
 Storage and any billable backups and snapshots continue to accrue charges.
 Other charges include
@@ -342,11 +374,10 @@ seven consecutive days stopped, and compute charges resume.
 [ECR pricing](https://aws.amazon.com/ecr/pricing/),
 [Secrets Manager pricing](https://aws.amazon.com/secrets-manager/pricing/)
 
-Each task uses 0.25 vCPU and 0.5 GiB. Compute is $0.0494/hour for the
-frontend, backend, checker, and worker, and $0.0741/hour with a second
-frontend and backend. Both estimates use one internal ALB ($0.0225/hour),
-two zonal NAT gateways ($0.090/hour), and two public IPv4 addresses
-($0.010/hour), plus RDS and secret costs. SES adds usage charges starting
+Each task uses 0.25 vCPU and 0.5 GiB. The runtime model allocates
+$0.0741/hour to six tasks, $0.0225/hour to the internal ALB, $0.090/hour to
+two zonal NAT gateways, and $0.010/hour to two public IPv4 addresses, plus
+RDS and secret costs. SES adds usage charges starting
 at $0.10 per 1,000 outbound messages before free-tier allowances.
 [Fargate pricing](https://aws.amazon.com/fargate/pricing/),
 [ALB pricing](https://aws.amazon.com/elasticloadbalancing/pricing/),

@@ -1,8 +1,18 @@
-# AWS Deployment and HTTPS Demo
+# IT 342 AWS ECS Fargate Deployment
 
-This guide brings up the IT 342 demo with email disabled during database
-initialization, then enables the SES sandbox worker for the demo. Browsers
-connect over HTTPS to the AWS-generated CloudFront hostname. The backend uses
+The IT 342 project uses the **containerized application rubric**. The AWS
+environment runs two Nginx/React frontend tasks, two Express backend tasks,
+a scheduled Python checker and an email worker on ECS Fargate. See the
+[architecture diagram](IT%20342%20Architecture%20Diagram.drawio).
+
+Use [Restore the existing runtime](#restore-the-existing-runtime) for the
+migrated milestone environment. The [fresh installation](#fresh-installation)
+creates persistent resources and initializes an empty database. The migration
+procedure applies to a compatible, pre-migration database.
+
+## Prerequisites and AWS authentication
+
+Browsers connect over HTTPS to the AWS-generated CloudFront hostname. The backend uses
 `APP_ENV=production` and the exact HTTPS origin. AWS fixes the default
 `*.cloudfront.net` viewer certificate to the `TLSv1` security policy. Accepting
 that minimum is an exception for this academic demo. Use disposable accounts.
@@ -14,9 +24,52 @@ to RDS.
 Run the commands from the project root in one Bash session. Install Terraform
 1.6 or newer, AWS CLI v2, Docker Buildx with `linux/amd64` support, `jq`,
 Python 3, OpenSSL, and curl. Sign in with your deployment AWS profile before
-running the commands.
+running the commands. The `njit-terraform` profile must have access to the
+project account and the permissions needed for the chosen procedure. The
+first CloudFront VPC origin also requires permission to create the
+`AWSServiceRoleForCloudFrontVPCOrigin` service-linked role.
 
-## Create the AWS Resources
+```bash
+export AWS_PROFILE=njit-terraform AWS_REGION=us-east-1 AWS_PAGER=""
+aws sts get-caller-identity
+terraform -chdir=infrastructure/terraform init
+terraform -chdir=infrastructure/terraform workspace show
+```
+
+Confirm the account and use the existing Terraform state in the `default`
+workspace when restoring. Keep state, saved plans, credentials and raw logs
+private. The [runtime runbook](../../infrastructure/terraform/README.md)
+documents the guarded runtime and idle plans.
+
+## Restore the existing runtime
+
+1. Use the existing Terraform state and review
+   `infrastructure/terraform/runtime.tfvars`. The validated runtime enabled
+   email and used the immutable tags `m3` (frontend), `m3-email` (backend
+   and worker), and `m3-checker` (checker). The initializer definition used
+   `m3-db-init` and runs only when launched for database work. The demo
+   configured Banner terms `202695` and `202710`.
+2. Verify the published images, existing Secrets Manager versions, migrated
+   schema, verified SES sender and recipient, and private Multi-AZ RDS. Use
+   those existing assets on restoration.
+3. From the repository root, follow
+   [Start](../../infrastructure/terraform/README.md#start). The script reviews
+   a runtime plan, starts RDS if needed, waits for it to become available and
+   deploys the ECS services. It prints the current CloudFront HTTPS URL. A
+   new runtime after idle shutdown receives a new hostname.
+4. Check ECS and application readiness using
+   [Verify the deployed runtime](#verify-the-deployed-runtime). Use the
+   [idle procedure](../../infrastructure/terraform/README.md#stop) when the
+   approved demo window ends and export evidence before the log groups are
+   removed.
+
+The restored database already contains the migrated schema and the
+existing account, session and application tables. Fresh initialization, migration and image builds are
+separate procedures used when their respective prerequisites apply.
+
+## Fresh Installation
+
+### Create the AWS Resources
 
 ```bash
 set -euo pipefail
@@ -50,30 +103,32 @@ checker_image_tag        = null
 checker_terms            = []
 ```
 
-Review the proposed changes before approving the apply. Use this same pair of
-commands for each change to the variable file below.
+Save and review the plan before applying it. Use a new plan for each change
+to the variable file below. The private temporary directory can contain
+sensitive values.
 
 ```bash
-tf plan -var-file=demo.tfvars
-tf apply -var-file=demo.tfvars
+umask 077
+demo_plan_dir=$(mktemp -d)
+tf plan -var-file=demo.tfvars -out="$demo_plan_dir/demo.tfplan"
+tf show "$demo_plan_dir/demo.tfplan"
+tf apply "$demo_plan_dir/demo.tfplan"
 ```
 
 With runtime disabled, Terraform provisions the VPC and subnets, ECS cluster,
 ECR repositories, project S3 bucket, Secrets Manager entries, and RDS. The RDS
 subnet group spans two isolated DB subnets in separate AZs
-(`10.0.21.0/24` and `10.0.22.0/24` with the default VPC CIDR). The private
-MariaDB instance runs in one AZ and uses the VPC-local route.
+(`10.0.21.0/24` and `10.0.22.0/24` with the default VPC CIDR). The private MariaDB
+instance uses Multi-AZ primary/standby placement and VPC-local routes.
 
 ## Build and Push the Images
 
-Build all four images from the same reviewed source revision. Match the
-frontend tag in `demo.tfvars` and use the Terraform output for the initializer
+For a new release, build all four images from the same reviewed source
+revision. Match the frontend tag in `demo.tfvars` and use the Terraform output for the initializer
 image. The immutable backend repository holds the backend, checker, and
-initializer images under separate tags. The runtime scripts expect the `m3`
-frontend tag from the HTTPS release and the `m3-email` backend tag for both
-Express and the worker. Verify the actual release tags before using the
-runtime scripts. Use an initializer tag built from Commit 4 or later for the
-email migration and grants.
+initializer images under separate tags. The worker uses the backend image
+with its own command and task definition. The initializer image must include the
+email schema and restricted worker grants. Use the tags already recorded above when restoring the milestone runtime.
 
 ```bash
 frontend_repo=$(tf output -raw frontend_repository_url)
@@ -205,6 +260,9 @@ Review partial, unfamiliar, or drifted schemas before retrying.
 
 ## Upgrade an Existing RDS Database to Migration 06
 
+Use this procedure when an older, compatible deployment needs migration 06.
+The restored milestone database already has this migration.
+
 1. Confirm the AWS account, region, Terraform workspace, and RDS identifier.
    Verify that the instance is available, private, encrypted, protected from
    deletion, and covered by backups. Record its MariaDB version, CA, and
@@ -259,8 +317,8 @@ the final CloudFront-appended IPv4 or IPv6 address only through the ALB,
 overwrites forwarding headers and passes the canonical CloudFront hostname.
 Express trusts the single Nginx hop. Nginx finds the backend through Cloud Map
 at `backend.<project_name>.internal`, and only the frontend security group
-reaches port 3000. Replacing the single backend task can briefly interrupt
-the API, including while DNS updates.
+reaches port 3000. The ECS service runs two backend tasks. During
+replacement, cached DNS records can send some requests to a retiring task.
 
 ```bash
 url=$(tf output -raw frontend_url)
@@ -334,6 +392,13 @@ and set it to `true` when deploying the worker and email-enabled backend.
    Store the generated SES SMTP username and password in the next step.
    [IAM SMTP credentials](https://docs.aws.amazon.com/ses/latest/dg/smtp-credentials.html)
    [SES IAM restrictions](https://docs.aws.amazon.com/ses/latest/dg/control-user-access.html)
+   The recorded demo SMTP user had two inline policies and no attached
+   managed policies or group memberships. The primary policy limited
+   `ses:SendRawEmail` to the verified sender identity and exact From address.
+   A temporary demo policy used resource `*` for that action, conditioned
+   on the same From address and a nonempty recipient list restricted to the
+   separate verified demo recipient. The policy evidence is retained in the
+   private December 5 SMTP audit.
 3. Provision the persistent secret entries through a separately reviewed
    baseline plan before using `start.sh`. For an idle deployment with runtime
    disabled, review that the plan creates only the intended missing secret
@@ -358,16 +423,9 @@ and set it to `true` when deploying the worker and email-enabled backend.
 7. Register with a verified demo recipient. Sign in, confirm course access
    is gated, follow the message link at the current CloudFront hostname, and
    confirm that course access opens after verification.
-8. Enable Notify on a watched section and use an approved checker run that
-   records an opening and then a closing. Confirm receipt of both messages and
-   check that their dashboard links use the current CloudFront hostname.
-9. In the approved test window, queue a job and replace the worker. Verify
-   one healthy replacement and that a pending, unexpired job resumes from RDS.
-   Check the job's status and attempts without exposing its payload.
-10. Run the runtime shutdown procedure. Verify the worker and its discovery
-    record are removed and RDS data and secret metadata remain. After restart,
-    verify any still-eligible jobs resume and request new verification links
-    if the CloudFront hostname changed.
+8. Test delivery with a separate approved availability demonstration. Use
+   [Application validation](#application-validation) for the completed
+   milestone's recorded result.
 
 Generate the token key only for an empty entry. Run this with shell tracing
 off. ECS injects secret values at startup. After SMTP rotation, redeploy the
@@ -402,9 +460,8 @@ Read the service logs in CloudWatch. Use `frontend`, `backend`, `checker`,
 aws logs tail "/ecs/$project-backend" --since 1h
 ```
 
-The Terraform in `feature/ux-polish` enables ECS Exec on the backend and
-gives that task an SSM task role. The older `feature/aws-infrastructure` tip
-does not include it. For a backend task launched with Exec enabled, use AWS
+The backend task definition and service support ECS Exec through an SSM
+task role. For a backend task launched with Exec enabled, use AWS
 CLI v2 with the Session Manager plugin and an identity allowed to run
 `ecs:ListTasks` and `ecs:ExecuteCommand`.
 
@@ -421,10 +478,36 @@ See [AWS Runtime Operations](../../infrastructure/terraform/README.md#stop)
 to shut down the runtime and stop RDS. Use the manual steps there if you
 started the walkthrough with `demo.tfvars` instead of the runtime scripts.
 
-## Live AWS Acceptance Checklist
+## Verify the deployed runtime
+
+Get the URL and cluster from Terraform outputs, then confirm the desired,
+running and pending counts for all four services.
+
+```bash
+tf() { terraform -chdir=infrastructure/terraform "$@"; }
+project=njit-course-checker
+url=$(tf output -raw frontend_url)
+cluster=$(tf output -raw ecs_cluster_name)
+aws ecs describe-services --cluster "$cluster" \
+  --services "$project-frontend" "$project-backend" "$project-checker" "$project-email-worker" \
+  --query 'services[].{service:serviceName,desired:desiredCount,running:runningCount,pending:pendingCount}'
+curl -fsS "$url/api/health"
+curl -fsS "$url/api/ready"
+```
+
+Terraform registers the Fargate task definitions with the chosen image tags,
+container commands, logging, port mappings, and role and secret references.
+The services reconcile to `2/2/1/1` desired and running, with zero pending
+at steady state. The internal ALB health-checks both frontend IPs. ECS
+checks backend containers on `/api/health` and the worker on `/health`.
+For the email-enabled runtime, expect HTTP 200 with database connectivity
+from `/api/health` and all three fields (`status`, `database`, `email`)
+reporting `ready` from `/api/ready`.
+
+### Live acceptance checklist
 
 - [ ] Confirm the VPC origin and distribution are `Deployed`. Check that
-  the ALB is internal in both private application subnets, its target is
+  the ALB is internal in both private application subnets, both targets are
   healthy, and its only ingress is TCP 80 from the managed VPC-origin group.
   Verify a direct HTTP request to the ALB fails from outside the VPC and from
   a VPC client without the CloudFront source group. Use short timeouts.
@@ -449,14 +532,79 @@ started the walkthrough with `demo.tfvars` instead of the runtime scripts.
   services, ALB, NAT gateways and their public IPs. Follow the runtime
   shutdown checklist to confirm completion and database retention.
 
-## Final Milestone
+## Application validation
 
-The final IT 342 configuration uses two frontend replicas, two backend
-replicas, one checker, one email worker, and Multi-AZ RDS. Follow the
-[separately approved RDS conversion procedure](../../infrastructure/terraform/README.md#convert-the-existing-rds-instance-to-multi-az)
-before the final demo. Schedule the schema migration separately. Collect live
-verification, notification, and availability evidence, and use
-[ECS task replacement](../../infrastructure/terraform/README.md#demonstrate-task-replacement)
-for the recovery demonstration.
+The December 6–7, 2026 AWS run exercised the real NJIT Banner API. The
+scheduled checker synchronized Spring 2027 Accounting, and the verified demo
+account could use the protected dashboard and make database-backed API
+requests. The verification API returned HTTP 204 and Gmail confirmed
+delivery. Gmail classified the verification and availability emails as Spam.
 
-See the [IT 342 architecture diagram](IT%20342%20Architecture%20Diagram.drawio).
+| Check | Recorded result |
+| --- | --- |
+| Spring 2027 search | ACCT 215 returned three sections whose seat counts and status agreed with Banner. |
+| Status filters | OPEN returned CRNs 10008 and 10009. CLOSED returned CRN 10007. |
+| Availability sort | Ascending seats were 0, 10, 23. Descending seats were 23, 10, 0. |
+| Watchlist | Added and removed a section. Notify was toggled off → on → off. The watchlist returned to empty. |
+
+For the controlled notification test on December 6 (EST), Banner showed
+ACCT 215, section 102, CRN 10009 as OPEN with 20 of 43 seats filled. At
+11:44:32 p.m., the team staged a CLOSED state in the local database only.
+Banner remained OPEN. The scheduled 11:45:00 p.m. sync restored the local
+authoritative state and created exactly one matching outbox job. The worker
+submitted it to SES on the first attempt at 11:45:03 p.m. Gmail separately
+confirmed delivery. The test watch was removed, and a fresh Banner read
+matched the restored local record.
+
+The authenticated unverified HTTP 403 and deduplication across later
+synchronization cycles were outside the captured validation.
+
+## Security, cost, availability and scaling decisions
+
+- **Security.** CloudFront is the HTTPS viewer entry point. The ALB, Fargate
+  tasks and RDS use private subnets. Security groups allow the intended
+  service hops, and the checker has a separate, token-authenticated HTTP
+  ingestion listener on port 3002. Public routing blocks ingestion paths and
+  bearer headers. RDS traffic uses verified TLS. Task execution roles pull
+  images and inject only the required credentials from Secrets Manager.
+  Express hashes passwords with Argon2id and uses a shared database session
+  store with a Secure, HttpOnly, SameSite=Lax host-only cookie. Email
+  verification gates protected functionality. The
+  [SES sandbox and SMTP policy](#enable-ses-sandbox-email) limit demo sending.
+- **Cost.** AWS Budgets sends actual-spend and forecast emails. The
+  [billing thresholds and estimates](../../infrastructure/terraform/README.md#billing-alerts)
+  distinguish notifications from spending limits and modeled costs from
+  billed charges. The idle procedure removes the hourly runtime resources
+  and stops RDS. Database storage, retained backups and secrets, and
+  retained ECR and S3 storage can still incur charges.
+- **Availability.** The frontend and backend each run one replica per AZ.
+  The ALB checks frontend targets and ECS checks backend containers.
+  Multi-AZ RDS uses one writer endpoint and a standby for failover.
+  The checker and worker each run once, so work pauses while that task is
+  unavailable. The worker can resume eligible jobs from the durable outbox.
+- **Scaling and recovery.** ECS reconciles each service to its desired
+  count. The ALB distributes frontend traffic and Cloud Map lets frontend
+  tasks discover either backend replica. Shared database sessions let a
+  different backend handle the next request. Adjusting desired counts
+  manually is a possible future scaling strategy. The milestone tested
+  automatic task replacement at fixed counts.
+
+## Milestone 3 rubric audit
+
+The private evidence bundle is
+`backups/m3-runtime-restoration-2026-12-06.pdxBxMU6/`. Evidence paths below
+are relative to that directory. The sanitized results on this page and in
+the [recovery runbook](../../infrastructure/terraform/README.md#recorded-recovery-results)
+can accompany the submission. Keep raw backups and account-specific material
+in the private archive.
+
+| Requirement | Implementation | Recorded validation | Documentation | Status |
+| --- | --- | --- | --- | --- |
+| 1. Project features and general functionality | Scheduled Banner ingestion, database-backed search/filter/sort, watchlist preferences and automatic SES availability mail | `banner-scheduled-sync.json`, `application-validation/frontend-functional-summary.json`, `application-validation/availability-test-summary.json` | [Application validation](#application-validation) | PASS |
+| 2. Email verification or MFA | SES verification links gate protected routes | `application-validation/frontend-functional-summary.json`, `application-validation/verification-delivery.json` | [SES sandbox](#enable-ses-sandbox-email), [application validation](#application-validation) | PASS |
+| 3. Billing alerts and cost controls | Monthly cost and zero-spend alerts, guarded idle workflow and retained-cost estimates | `billing-budgets.json`, `billing-alerts.json`, December 5 private idle execution evidence | [Billing and estimates](../../infrastructure/terraform/README.md#billing-alerts), [idle procedure](../../infrastructure/terraform/README.md#stop) | PASS |
+| 4. Highly available deployment | Two frontend and backend replicas spanning two AZs, internal ALB, Multi-AZ RDS | `ecs-recovery/baseline.json`, `ecs-recovery/final.json` and per-tier timelines | [Architecture diagram](IT%20342%20Architecture%20Diagram.drawio), [recovery results](../../infrastructure/terraform/README.md#recorded-recovery-results) | PASS |
+| 5. Scaling or recovery demonstrated | ECS scheduler replaced one task per tier at fixed desired counts | `ecs-recovery/recovery-summary.json` and per-tier probe records | [Recovery results](../../infrastructure/terraform/README.md#recorded-recovery-results) | PASS |
+| 6. Architecture and deployment instructions | Editable deployment diagram and distinct bootstrap, migration, and restore paths | `applied-address-verification.json`, `alb.json`, `cloudfront.json`, `nat.json`, `ecs-recovery/final.json` | [Architecture diagram](IT%20342%20Architecture%20Diagram.drawio), [restore](#restore-the-existing-runtime), [fresh installation](#fresh-installation) | PASS |
+| 7. Security, cost, availability and scaling explanation | HTTPS, private subnets and scoped IAM, cost controls, managed redundancy and ECS reconciliation | `rds-private-access.json`, `application-probes.json`, `billing-alerts.json`, `ecs-recovery/recovery-summary.json` | [Design decisions](#security-cost-availability-and-scaling-decisions) | PASS |
+| 8. Containerized deployment | ALB-backed frontend service with two Fargate replicas and health checks, amd64 image build and ECS rollout | `frontend-image-at-apply.json`, `backend-images-at-apply.json`, `ecs-recovery/final.json` | [Build and push](#build-and-push-the-images), [runtime verification](#verify-the-deployed-runtime) | PASS |

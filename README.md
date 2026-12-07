@@ -1,6 +1,7 @@
 # NJIT Course Availability Checker
 
-A web application for checking NJIT course availability. Search for sections by
+A web application for checking NJIT course availability. The IT 342 deployment
+runs on AWS ECS Fargate. Search for sections by
 term and department, check seat counts, and save sections to your watchlist.
 Turn on Notify for a watched section to get an email when it opens or closes.
 With email enabled, verify your address before using search or watchlists.
@@ -58,7 +59,7 @@ If you are reusing a database, back it up and check the
 
 - [Local Operations](docs/operations.md) covers Compose, [Mailpit and external SMTP](docs/operations.md#email-setup), logs, and troubleshooting.
 - [IT 340 VM Deployment](docs/operations.md#it-340-vm-deployment) covers the three VM roles, network setup, and demo.
-- [IT 342 AWS Deployment](docs/cloud_infrastructure/aws-db-initialization.md) covers the AWS demo and links to routine start and stop commands.
+- [IT 342 AWS Deployment](docs/cloud_infrastructure/aws-db-initialization.md) covers installation and restoration. The [architecture diagram](docs/cloud_infrastructure/IT%20342%20Architecture%20Diagram.drawio) shows the deployed environment, and the [milestone audit](docs/cloud_infrastructure/aws-db-initialization.md#milestone-3-rubric-audit) maps the rubric to the recorded results.
 - [Testing](docs/development/banner-smoke-test.md) covers quick checks and the full test suite.
 - [Backend](backend/README.md) and [Frontend](frontend/README.md) cover the API, database, and React development.
 - Development notes cover [Banner parsing](docs/development/phase-1-sync.md), [scheduling](docs/development/phase-2-sync.md), [watchlists](docs/development/phase-3-watchlists.md), and [section activity](docs/development/section-activity.md).
