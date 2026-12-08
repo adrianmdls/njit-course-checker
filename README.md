@@ -1,10 +1,11 @@
 # NJIT Course Availability Checker
 
-A web application for checking NJIT course availability. The IT 342 deployment
-runs on AWS ECS Fargate. Search for sections by
-term and department, check seat counts, and save sections to your watchlist.
-Turn on Notify for a watched section to get an email when it opens or closes.
-With email enabled, verify your address before using search or watchlists.
+A self-hosted web application for monitoring NJIT course availability.
+Search by term and department, check section availability and seat counts,
+and save sections to a personal watchlist. The checker periodically syncs
+with NJIT Banner. With email enabled, verify your address to use search
+and watchlists, and turn on Notify for a section to get an email when it
+opens or closes.
 
 ## Project Structure
 
@@ -15,7 +16,7 @@ njit-course-checker/
 ├── src/             Python checker
 ├── database/        MariaDB schema and migrations
 ├── infrastructure/  Terraform and the AWS database initializer
-└── docs/
+└── docs/            Operations, testing, and course deployments
 ```
 
 ## Application Behavior
@@ -35,7 +36,7 @@ Install Git and Docker with Compose. Docker needs internet access to build the
 images, and the checker needs access to Banner.
 
 ```bash
-git clone https://github.com/adrianmdls/njit-course-checker.git
+git clone --branch multi-container https://github.com/adrianmdls/njit-course-checker.git
 cd njit-course-checker
 cp .env.example .env
 ```
@@ -57,9 +58,14 @@ If you are reusing a database, back it up and check the
 
 ## Documentation
 
-- [Local Operations](docs/operations.md) covers Compose, [Mailpit and external SMTP](docs/operations.md#email-setup), logs, and troubleshooting.
-- [IT 340 VM Deployment](docs/it-340.md) covers the VM roles, network setup, and demo.
-- [IT 342 AWS Deployment](docs/it-342.md) covers installation and restoration. The [architecture diagram](docs/architecture/it-342.drawio) shows the deployed environment, and the [milestone audit](docs/it-342.md#milestone-3-rubric-audit) maps the rubric to the recorded results.
-- [Testing](docs/testing.md) covers quick checks and the full test suite.
-- [Backend](backend/README.md) and [Frontend](frontend/README.md) cover the API, database, and React development.
-- Development notes cover [Banner parsing](docs/development/application-behavior.md#banner-parsing), [scheduling](docs/development/application-behavior.md#checker-scheduling), [watchlists](docs/development/application-behavior.md#persistent-watchlists), and [section activity](docs/development/application-behavior.md#section-activity).
+### Application
+
+- [Operations](docs/operations.md) covers Docker Compose, configuration, email setup, logging, and troubleshooting.
+- [Testing](docs/testing.md) covers unit, integration, browser, and database checks.
+- [Backend](backend/README.md) covers the API, authentication, database, and email services.
+- [Frontend](frontend/README.md) covers React development and production builds.
+
+### Academic Deployments
+
+- [IT 340](docs/it-340.md) covers the VM deployment, networking, security, and logging.
+- [IT 342](docs/it-342.md) covers the AWS deployment, infrastructure, and recorded validation.
