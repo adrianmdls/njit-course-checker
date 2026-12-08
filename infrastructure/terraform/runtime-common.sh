@@ -85,18 +85,25 @@ validate_plan() {
   local enabled=$1 db_arn
   db_arn="arn:aws:rds:$aws_region:$expected_account:db:$db_identifier"
 
-  # Runtime resources use one of the three feature gates in their Terraform count.
+  # Runtime resources use a feature gate in their Terraform count.
   # Review just the selected plan metadata without storing a second copy of the plan.
   tf show -json "$plan_file" | jq -e --arg account "$expected_account" \
     --arg db_arn "$db_arn" --arg enabled "$enabled" '
       def runtime_address: split("[")[0];
+      # Allow the one-time removal of the old public ALB listener ingress.
+      def legacy_alb_ingress_removal:
+        .change.actions == ["delete"] and
+        (.address == "aws_vpc_security_group_ingress_rule.alb_http" or
+         .address == "aws_vpc_security_group_ingress_rule.alb_https");
       [.configuration.root_module.resources[]
         | select(any(.count_expression.references[]?;
-            . == "var.enable_runtime" or . == "local.backend_enabled" or . == "local.checker_enabled"))
+            . == "var.enable_runtime" or . == "local.backend_enabled" or
+            . == "local.checker_enabled" or . == "local.email_worker_enabled"))
         | .address] as $runtime
       | .planned_values.root_module.resources as $planned
       | [.resource_changes[]?
         | select(.mode == "managed" and .change.actions != ["no-op"])
+        | select(legacy_alb_ingress_removal | not)
         | (.address | runtime_address) as $address
         | select(($runtime | index($address)) == null or
             ($enabled == "false" and .change.actions != ["delete"]))
@@ -117,6 +124,9 @@ validate_plan() {
           error("The idle plan would retain application runtime resources.")
         elif $enabled == "true" and (any($planned[]; .address == "aws_ecs_service.frontend[0]") | not) then
           error("The runtime plan does not include the frontend service.")
+        elif $enabled == "true" and .variables.enable_email.value == true and
+          (any($planned[]; .address == "aws_ecs_service.email_worker[0]") | not) then
+          error("The email-enabled runtime plan does not include the email worker service.")
         else true end
     ' >/dev/null || fail 'The saved plan did not pass runtime safety checks.'
 }

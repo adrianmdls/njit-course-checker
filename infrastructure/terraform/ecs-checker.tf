@@ -1,6 +1,7 @@
 locals {
-  checker_name    = "${var.project_name}-checker"
-  checker_enabled = local.backend_enabled && var.checker_image_tag != null
+  checker_name        = "${var.project_name}-checker"
+  checker_enabled     = local.backend_enabled && var.checker_image_tag != null
+  checker_ingest_port = 3002
 }
 
 # Populate the shared token outside Terraform before enabling the checker.
@@ -30,7 +31,7 @@ resource "aws_ecs_task_definition" "checker" {
     essential   = true
     stopTimeout = 120
     environment = [
-      { name = "CHECKER_API_URL", value = "http://backend.${local.backend_dns_namespace}:3000" },
+      { name = "CHECKER_API_URL", value = "http://backend.${local.backend_dns_namespace}:${local.checker_ingest_port}" },
       { name = "CHECKER_TERMS", value = jsonencode(var.checker_terms) },
       { name = "CHECKER_LOG_STDERR", value = "1" },
       { name = "TZ", value = "America/New_York" },
@@ -63,12 +64,13 @@ resource "aws_ecs_task_definition" "checker" {
 resource "aws_ecs_service" "checker" {
   count = local.checker_enabled ? 1 : 0
 
-  name             = local.checker_name
-  cluster          = aws_ecs_cluster.main[0].id
-  task_definition  = aws_ecs_task_definition.checker[0].arn
-  desired_count    = 1
-  launch_type      = "FARGATE"
-  platform_version = "1.4.0"
+  name                          = local.checker_name
+  cluster                       = aws_ecs_cluster.main[0].id
+  task_definition               = aws_ecs_task_definition.checker[0].arn
+  desired_count                 = 1
+  launch_type                   = "FARGATE"
+  platform_version              = "1.4.0"
+  availability_zone_rebalancing = "DISABLED"
 
   # Stop the old scheduler before starting a replacement.
   deployment_minimum_healthy_percent = 0

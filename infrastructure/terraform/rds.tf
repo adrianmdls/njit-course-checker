@@ -7,6 +7,7 @@ resource "aws_db_subnet_group" "database" {
   subnet_ids  = aws_subnet.private_db[*].id
 }
 
+# RDS manages placement and can move the primary during failover.
 resource "aws_db_instance" "database" {
   identifier                 = "${var.project_name}-db"
   engine                     = "mariadb"
@@ -15,8 +16,8 @@ resource "aws_db_instance" "database" {
   # The RDS MariaDB 11.8 defaults enforce TLS via require_secure_transport.
   parameter_group_name = "default.mariadb11.8"
   instance_class       = "db.t4g.micro"
-  availability_zone = "us-east-1a"
-  multi_az             = false
+  multi_az             = true
+  apply_immediately    = var.rds_apply_immediately
   allocated_storage    = 20
   storage_type         = "gp3"
   storage_encrypted    = true

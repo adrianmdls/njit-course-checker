@@ -42,9 +42,12 @@ resource "aws_ecs_task_definition" "frontend" {
       { name = "API_UPSTREAM", value = "backend.${local.backend_dns_namespace}:3000" },
       { name = "API_RESOLVER", value = "169.254.169.253" },
       { name = "API_SCHEME", value = "http" },
-      { name = "API_HOST", value = aws_lb.frontend[0].dns_name },
+      { name = "API_HOST", value = aws_cloudfront_distribution.frontend[0].domain_name },
       { name = "ALB_REAL_IP_DIRECTIVES", value = join("\n    ", [
-        for subnet in aws_subnet.public : "set_real_ip_from ${subnet.cidr_block};"
+        for subnet in aws_subnet.private_app : "set_real_ip_from ${subnet.cidr_block};"
+      ]) },
+      { name = "ALB_TRUSTED_NETWORKS", value = join("\n    ", [
+        for subnet in aws_subnet.private_app : "${subnet.cidr_block} 1;"
       ]) },
     ]
     logConfiguration = {
@@ -65,15 +68,15 @@ resource "aws_ecs_task_definition" "frontend" {
 resource "aws_ecs_service" "frontend" {
   count = var.enable_runtime ? 1 : 0
 
-  name            = "${var.project_name}-frontend"
-  cluster         = aws_ecs_cluster.main[0].id
-  task_definition = aws_ecs_task_definition.frontend[0].arn
-  desired_count   = 1
-  launch_type     = "FARGATE"
+  name                          = "${var.project_name}-frontend"
+  cluster                       = aws_ecs_cluster.main[0].id
+  task_definition               = aws_ecs_task_definition.frontend[0].arn
+  desired_count                 = 2
+  launch_type                   = "FARGATE"
+  availability_zone_rebalancing = "ENABLED"
 
-  # Keep at most one task during deployments; updates can briefly interrupt service.
-  deployment_minimum_healthy_percent = 0
-  deployment_maximum_percent         = 100
+  deployment_minimum_healthy_percent = 100
+  deployment_maximum_percent         = 200
   health_check_grace_period_seconds  = 60
   wait_for_steady_state              = true
 
@@ -101,6 +104,7 @@ resource "aws_ecs_service" "frontend" {
     aws_route_table_association.public,
     aws_route_table_association.private_app,
     aws_route.private_app_default,
+    aws_vpc_security_group_ingress_rule.alb_from_cloudfront,
     aws_vpc_security_group_ingress_rule.frontend_from_alb,
     aws_vpc_security_group_egress_rule.alb_to_frontend,
     aws_vpc_security_group_egress_rule.frontend_https,

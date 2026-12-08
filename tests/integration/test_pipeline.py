@@ -379,6 +379,34 @@ class PipelineTests(unittest.TestCase):
         self.assertIn('"event":"email_worker_stopped"', output)
         self.assertNotRegex(output, r"#token=|https?://|@example\.invalid|ciphertext|<p>|bbbbbbbbbbbbbbbb")
 
+    def test_private_checker_listener_isolates_ingestion_in_production(self):
+        proxy = self.command("exec", "-T", "frontend", "nginx", "-T")
+        self.assertIn("set $backend http://backend:3000;", proxy)
+        self.assertIn("default http;", proxy)
+        self.assertIn("proxy_set_header X-Forwarded-Proto $api_scheme;", proxy)
+        self.command("exec", "-T", "backend", "node",
+                     input=COMPOSE.with_name("checker-listener.cjs").read_text())
+
+    def test_cloudfront_proxy_overwrites_forwarding_headers(self):
+        output = self.command("exec", "-T", "frontend", "sh", "-s",
+                              input=COMPOSE.with_name("cloudfront-proxy.sh").read_text())
+        canonical_host = "demo.cloudfront.net"
+        expected = [
+            ("198.51.100.10", "https"),       # IPv4 viewer
+            ("2001:db8::beef", "https"),      # IPv6 viewer, without a port
+            ("198.51.100.10", "http"),        # Non-HTTPS viewer metadata
+            ("198.51.100.10", "http"),        # Missing viewer protocol
+            ("127.0.0.2", "http"),           # Untrusted peer with forged headers
+        ]
+        self.assertEqual(output.splitlines(), [
+            f"{address}|{scheme}|{canonical_host}|{canonical_host}|||||"
+            for address, scheme in expected
+        ])
+        origin = f"http://127.0.0.1:{self.http_port}"
+        with urlopen(origin + "/", timeout=5) as index, urlopen(origin + "/account", timeout=5) as deep_link:
+            self.assertEqual(deep_link.headers["Cache-Control"], "no-cache")
+            self.assertEqual(deep_link.read(), index.read())
+
     def test_invalid_credentials_reject_get_and_post_without_writes(self):
         self.seed_watchlists()
         before = self.snapshot()
@@ -824,6 +852,7 @@ class PipelineTests(unittest.TestCase):
         backend_env = services["backend"]["environment"]
         self.assertFalse(any(key.startswith("DB_") for key in checker["environment"]))
         self.assertEqual(checker["environment"]["CHECKER_API_URL"], "http://backend:3000")
+        self.assertNotIn("PRIVATE_CHECKER_PORT", backend_env)
         self.assertEqual(checker["environment"]["CHECKER_API_TOKEN"], backend_env["CHECKER_API_TOKEN"])
         self.assertEqual(json.loads(checker["environment"]["CHECKER_TERMS"]), ["202710"])
         self.assertEqual(backend_env["SEARCH_TERMS"], checker["environment"]["CHECKER_TERMS"])

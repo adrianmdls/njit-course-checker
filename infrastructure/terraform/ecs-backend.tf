@@ -25,6 +25,13 @@ resource "aws_service_discovery_service" "backend" {
       ttl  = 10
     }
   }
+
+  health_check_custom_config {}
+
+  lifecycle {
+    # Cloud Map returns a fixed value for this deprecated field.
+    ignore_changes = [health_check_custom_config[0].failure_threshold]
+  }
 }
 
 # Populate the secret value outside Terraform before starting the backend.
@@ -58,18 +65,25 @@ resource "aws_ecs_task_definition" "backend" {
       containerPort = 3000
       hostPort      = 3000
       protocol      = "tcp"
+      }, {
+      containerPort = local.checker_ingest_port
+      hostPort      = local.checker_ingest_port
+      protocol      = "tcp"
     }]
     environment = concat([
-      # Use the existing HTTP-compatible app mode for the temporary demo.
-      { name = "APP_ENV", value = "development" },
-      { name = "APP_ORIGIN", value = local.frontend_http_origin },
+      { name = "APP_ENV", value = "production" },
+      { name = "APP_ORIGIN", value = local.frontend_https_origin },
+      { name = "EMAIL_ENABLED", value = tostring(local.email_worker_enabled) },
       { name = "PORT", value = "3000" },
+      { name = "PRIVATE_CHECKER_PORT", value = tostring(local.checker_ingest_port) },
       { name = "DB_HOST", value = aws_db_instance.database.address },
       { name = "DB_PORT", value = tostring(aws_db_instance.database.port) },
       { name = "DB_NAME", value = aws_db_instance.database.db_name },
       { name = "DB_TLS_CA_FILE", value = "/app/rds-ca.pem" },
       ], local.checker_enabled ? [
       { name = "SEARCH_TERMS", value = jsonencode(var.checker_terms) },
+      ] : [], local.email_worker_enabled ? [
+      { name = "EMAIL_WORKER_HEALTH_URL", value = "http://${aws_service_discovery_service.email_worker[0].name}.${local.backend_dns_namespace}:${local.email_worker_health_port}/health" },
     ] : [])
     secrets = concat([
       { name = "DB_USER", valueFrom = "${aws_secretsmanager_secret.database_app.arn}:username::" },
@@ -77,6 +91,8 @@ resource "aws_ecs_task_definition" "backend" {
       { name = "SESSION_SECRET", valueFrom = aws_secretsmanager_secret.backend_session.arn },
       ], local.checker_enabled ? [
       { name = "CHECKER_API_TOKEN", valueFrom = aws_secretsmanager_secret.checker_token.arn },
+      ] : [], local.email_worker_enabled ? [
+      { name = "EMAIL_TOKEN_ENCRYPTION_KEY", valueFrom = aws_secretsmanager_secret.email_token_key.arn },
     ] : [])
     healthCheck = {
       command     = ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/api/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
@@ -108,17 +124,17 @@ resource "aws_ecs_task_definition" "backend" {
 resource "aws_ecs_service" "backend" {
   count = local.backend_enabled ? 1 : 0
 
-  name                   = local.backend_name
-  cluster                = aws_ecs_cluster.main[0].id
-  task_definition        = aws_ecs_task_definition.backend[0].arn
-  desired_count          = 1
-  launch_type            = "FARGATE"
-  platform_version       = "1.4.0"
-  enable_execute_command = true
+  name                          = local.backend_name
+  cluster                       = aws_ecs_cluster.main[0].id
+  task_definition               = aws_ecs_task_definition.backend[0].arn
+  desired_count                 = 2
+  launch_type                   = "FARGATE"
+  availability_zone_rebalancing = "ENABLED"
+  platform_version              = "1.4.0"
+  enable_execute_command        = true
 
-  # Cap deployments at one task, allowing brief downtime during replacement.
-  deployment_minimum_healthy_percent = 0
-  deployment_maximum_percent         = 100
+  deployment_minimum_healthy_percent = 100
+  deployment_maximum_percent         = 200
   wait_for_steady_state              = true
 
   deployment_circuit_breaker {
@@ -148,6 +164,8 @@ resource "aws_ecs_service" "backend" {
     aws_vpc_security_group_egress_rule.frontend_to_backend,
     aws_vpc_security_group_ingress_rule.backend_from_frontend,
     aws_vpc_security_group_ingress_rule.database_from_backend,
+    aws_vpc_security_group_egress_rule.backend_to_email_worker,
+    aws_vpc_security_group_ingress_rule.email_worker_from_backend,
   ]
 
   tags = {

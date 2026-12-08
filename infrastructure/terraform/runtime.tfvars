@@ -1,7 +1,9 @@
 
 enable_runtime           = true
-frontend_image_tag       = "m2"
-backend_image_tag        = "m2"
-checker_image_tag        = "m2-checker"
-db_initializer_image_tag = "m2-db-init"
+enable_email             = true
+frontend_image_tag       = "m3"
+backend_image_tag        = "m3-email"
+checker_image_tag        = "m3-checker"
+db_initializer_image_tag = "m3-db-init"
 checker_terms            = ["202695", "202710"]
+rds_apply_immediately    = false

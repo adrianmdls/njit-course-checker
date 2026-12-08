@@ -84,10 +84,10 @@ test('MariaDB worker eligibility, lifecycle, and terminal outcomes', {
     return { token, dedupe, payload: encryptVerificationToken(key, token, 2, dedupe) };
   };
   const mailer = { async send(message) { deliveries.push(message); return accepted; } };
-  function start({ enabled = true, sender = mailer, databasePool = pool } = {}) {
+  function start({ enabled = true, sender = mailer, databasePool = pool, sendIntervalMs = 0 } = {}) {
     const controller = new AbortController();
     const work = runWorker(databasePool, { key, origin, lockName, enabled, mailer: sender }, {
-      signal: controller.signal, pollMs: 10, log: (event, fields) => logEntries.push({ event, ...fields }),
+      signal: controller.signal, pollMs: 10, sendIntervalMs, log: (event, fields) => logEntries.push({ event, ...fields }),
     });
     work.catch(() => {}); // The test explicitly awaits or asserts the result.
     return { work, stop: () => controller.abort() };
@@ -107,12 +107,20 @@ test('MariaDB worker eligibility, lifecycle, and terminal outcomes', {
   }
 
   let verificationToken;
-  await t.test('oldest due jobs send sequentially with fragment links and escaped course content', async () => {
+  await t.test('oldest due jobs send sequentially with pacing, fragment links, and escaped course content', async () => {
     const { token, dedupe, payload } = await issue();
     verificationToken = token;
     const verification = await enqueue('verification', 2, payload, { dedupe, available: -30 });
     const courseJob = await enqueueCourse();
-    await runUntil(async () => (await getJob(courseJob)).status === 'accepted');
+    const sendTimes = [];
+    const sender = { async send(message) {
+      sendTimes.push(performance.now());
+      return mailer.send(message);
+    } };
+    const sendIntervalMs = 100;
+    await runUntil(async () => (await getJob(courseJob)).status === 'accepted', { sender, sendIntervalMs });
+    assert.equal(sendTimes.length, 2);
+    assert.ok(sendTimes[1] - sendTimes[0] >= sendIntervalMs);
     await assertTerminal(verification, 'accepted', null, 1);
     await assertTerminal(courseJob, 'accepted', null, 1);
     const [verify, courseEmail] = deliveries;

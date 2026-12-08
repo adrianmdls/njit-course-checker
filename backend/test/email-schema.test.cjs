@@ -4,11 +4,12 @@ const { readFile } = require('node:fs/promises');
 const { test } = require('node:test');
 const mysql = require('mysql2/promise');
 const {
-  createStatements, prepareSchema, existingGrants, grantApplicationPrivileges,
+  createStatements, schemaFingerprint, migration06, prepareSchema, existingGrants, grantApplicationPrivileges,
 } = require('../../infrastructure/db-initializer/init-db.cjs');
 
 const schemaPath = `${__dirname}/../../database/init/01-schema.sql`;
 const legacyPath = `${__dirname}/fixtures/pre-email-schema.sql`;
+const migrationPath = `${__dirname}/../../database/migrations/06-email-outbox.sql`;
 const tables = ['Courses', 'DepartmentSyncs', 'EmailOutbox', 'EmailVerificationTokens', 'Sections', 'Users', 'Watchlists', 'sessions'];
 
 test('the AWS initializer parser accepts the fresh email schema and rejects the incomplete table list', () => {
@@ -78,10 +79,10 @@ test('MariaDB email migration preserves existing rows and matches the fresh init
   connections.push(migrated);
 
   const creates = createStatements('njit_course_checker', schemaPath);
-  const definitions = async connection => Promise.all(tables.map(async table => {
+  const definitions = async (connection, names = tables) => Object.fromEntries(await Promise.all(names.map(async table => {
     const [[[ , sql]]] = await connection.query(`SHOW CREATE TABLE \`${table}\``);
-    return sql.replace(/(\n\) ENGINE=InnoDB) AUTO_INCREMENT=\d+/, '$1');
-  }));
+    return [table, sql.replace(/(\n\) ENGINE=InnoDB) AUTO_INCREMENT=\d+/, '$1')];
+  })));
   const stamp = async connection => (await connection.query(
     'SELECT SCHEMA_COMMENT FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = DATABASE()'))[0][0][0];
 
@@ -96,17 +97,23 @@ test('MariaDB email migration preserves existing rows and matches the fresh init
   await migrated.query(`INSERT INTO Users(id,username,email,password_hash,email_verified) VALUES
       (4,'verified','verified@example.invalid','fixture-hash',TRUE),
       (5,'unverified','unverified@example.invalid','fixture-hash',FALSE);
-    INSERT INTO Sections(id,subject,term,crn,status,is_active,last_checked_at) VALUES
-      (7,'CS','202710','12000','CLOSED',FALSE,'2000-01-01');
-    INSERT INTO Watchlists(id,user_id,section_id,course_number_label) VALUES(9,4,7,'CS 100')`);
+    INSERT INTO Courses(id,subject,course_number,title) VALUES (11,'CS','100','Fixture course');
+    INSERT INTO Sections(id,subject,term,crn,status,is_active,last_checked_at,course_id) VALUES
+      (7,'CS','202710','12000','CLOSED',FALSE,'2000-01-01',11);
+    INSERT INTO Watchlists(id,user_id,section_id,course_number_label) VALUES(9,4,7,'CS 100');
+    INSERT INTO DepartmentSyncs VALUES ('CS','202710','2000-01-01');
+    INSERT INTO sessions VALUES ('fixture',1234,'{}')`);
   const legacyRows = async () => Promise.all([
     'SELECT * FROM Users ORDER BY id',
-    'SELECT id,subject,term,crn,status,is_active,last_checked_at FROM Sections',
+    'SELECT * FROM Courses',
+    'SELECT id,subject,term,crn,status,is_active,last_checked_at,course_id FROM Sections',
     'SELECT id,user_id,section_id,course_number_label,created_at FROM Watchlists',
+    'SELECT * FROM DepartmentSyncs',
+    'SELECT * FROM sessions',
   ].map(async sql => (await migrated.query(sql))[0]));
   const before = await legacyRows();
   await assert.rejects(prepareSchema(migrated, creates), /incomplete, unrecognized, or changed/);
-  await migrated.query(await readFile(`${__dirname}/../../database/migrations/06-email-outbox.sql`, 'utf8'));
+  await migrated.query(await readFile(migrationPath, 'utf8'));
   assert.deepEqual(await legacyRows(), before);
   assert.deepEqual((await migrated.query('SELECT status_revision FROM Sections'))[0], [[0]]);
   assert.deepEqual((await migrated.query('SELECT notifications_enabled FROM Watchlists'))[0], [[0]]);
@@ -114,6 +121,43 @@ test('MariaDB email migration preserves existing rows and matches the fresh init
   assert.deepEqual((await migrated.query('SELECT notifications_enabled FROM Watchlists ORDER BY id'))[0], [[0], [0]]);
   await assert.rejects(migrated.query('UPDATE Watchlists SET notifications_enabled=2 WHERE id=9'), /chk_watchlist_notifications/);
   assert.deepEqual(await definitions(migrated), await definitions(fresh));
+
+  await t.test('explicit migration rejects drift and resumes compatible partial DDL', async () => {
+    const migration = migration06(creates, migrationPath, legacyPath);
+    const name = `email_partial_${suffix}`;
+    await admin.query(`CREATE DATABASE ${name}`);
+    databases.push(name);
+    const partial = await mysql.createConnection({ ...config, database: name });
+    connections.push(partial);
+    await assert.rejects(prepareSchema(partial, creates, migration), /Unexpected definition/);
+    for (const sql of migration.baseline) await partial.query(sql);
+    const [legacyTables] = await partial.query('SHOW FULL TABLES');
+    const legacyStamp = schemaFingerprint(migration.baseline, await definitions(partial, legacyTables.map(([table]) => table)));
+    await partial.query('ALTER DATABASE COMMENT = ?', ['njit-db-init:' + '0'.repeat(64)]);
+    await assert.rejects(prepareSchema(partial, creates, migration), /Unexpected stored schema fingerprint/);
+    await partial.query('ALTER DATABASE COMMENT = ?', [legacyStamp]);
+
+    await partial.query(migration.statements.Watchlists);
+    await partial.query('ALTER TABLE Sections ADD COLUMN status_revision INT UNSIGNED NOT NULL DEFAULT 0');
+    await assert.rejects(prepareSchema(partial, creates, migration), /Unexpected definition for Sections/);
+    assert.equal(await stamp(partial), legacyStamp);
+    await partial.query('ALTER TABLE Sections DROP COLUMN status_revision');
+
+    const interrupted = { query(sql, ...params) {
+      if (sql === migration.statements.EmailOutbox) throw Object.assign(new Error(), { code: 'ER_LOCK_WAIT_TIMEOUT' });
+      return partial.query(sql, ...params);
+    } };
+    await assert.rejects(prepareSchema(interrupted, creates, migration), /failed on EmailOutbox \(ER_LOCK_WAIT_TIMEOUT\)/);
+    await partial.query('SELECT status_revision FROM Sections LIMIT 0');
+    await partial.query('SELECT token_hash FROM EmailVerificationTokens LIMIT 0');
+    assert.equal(await stamp(partial), legacyStamp);
+
+    await prepareSchema(partial, creates, migration);
+    assert.equal(await stamp(partial), freshStamp);
+    assert.deepEqual(await definitions(partial), await definitions(fresh));
+    await prepareSchema(partial, creates, migration);
+    assert.equal(await stamp(partial), freshStamp);
+  });
 
   await t.test('the initializer rejects unstamped and drifted schemas, and accepts a matching fingerprint', async () => {
     await assert.rejects(prepareSchema(migrated, creates), /incomplete, unrecognized, or changed/);

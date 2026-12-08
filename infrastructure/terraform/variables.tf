@@ -16,10 +16,24 @@ variable "enable_runtime" {
   default     = false
 }
 
+variable "rds_apply_immediately" {
+  description = "Apply RDS modifications immediately instead of during the next maintenance window."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
+variable "enable_email" {
+  description = "Enable email verification and the SES-backed worker when the backend runtime is enabled."
+  type        = bool
+  default     = false
+  nullable    = false
+}
+
 variable "frontend_image_tag" {
-  description = "ECR tag for the frontend image. The initializer-only workflow defaults to the existing m1 image."
+  description = "ECR tag for the frontend image with CloudFront proxy support."
   type        = string
-  default     = "m1"
+  default     = "m3"
   nullable    = false
 
   validation {
