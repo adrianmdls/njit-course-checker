@@ -122,14 +122,13 @@ querying MariaDB. Keep the token private, separate from session credentials,
 and out of browser code and logs. On the default listener, both routes require
 HTTPS in production.
 
-For the AWS academic deployment, set `PRIVATE_CHECKER_PORT=3002` to move both
-routes to a checker-only HTTP listener with proxy trust disabled. The backend
-serves browser routes on its main port and leaves the ingestion routes off
-that port. Security groups restrict port 3002 to the checker, and the existing
-bearer check still authenticates every ingestion request. Private HTTP leaves
-the bearer and ingestion data unencrypted in transit. This tradeoff is
-accepted for the isolated demo network. End-to-end TLS would protect that hop
-in a production deployment.
+Set `PRIVATE_CHECKER_PORT` to move both routes to a checker-only HTTP listener
+with proxy trust disabled. The backend leaves the ingestion routes off its
+main port. Restrict the private port to the checker at the network layer.
+Every request still requires the shared bearer token. The token and ingestion
+data travel unencrypted over HTTP. The [IT 342 deployment](../docs/it-342.md#start-the-checker)
+uses port 3002 on its isolated demo network. End-to-end TLS protects this
+traffic in production.
 
 `GET /api/internal/sync/targets` returns distinct watched department/term pairs,
 sorted by subject and term. Watches on inactive and unlinked sections count.
@@ -181,7 +180,7 @@ observations update and reactivate sections. Omitted rows keep their previous
 values and timestamps. An empty snapshot only records department completion.
 The response counts status changes on previously active sections. New or
 reactivated sections establish a baseline. The response fields are `courses`,
-`sections`, and `status_changes`. See [section activity](../docs/development/section-activity.md).
+`sections`, and `status_changes`. See [section activity](../docs/development/application-behavior.md#section-activity).
 
 New sections start at status revision `0`. The revision advances once for an
 explicit status change or reactivation, including transitions involving
@@ -359,7 +358,7 @@ credentials out of the app. The worker should use `njit_email_worker` with
 That account can work on the outbox and tokens without reading password
 hashes or sessions.
 
-For RDS, use the [AWS initializer](../docs/cloud_infrastructure/aws-db-initialization.md#initialize-rds).
+For RDS, use the [AWS initializer](../docs/it-342.md#initialize-rds).
 It checks the schema and manages the TLS-only application account. The
 Compose app account is set up by the MariaDB image for the local database.
 Use the narrower grants above when you set up a host database account.
@@ -384,6 +383,8 @@ mariadb-dump --defaults-extra-file=/secure/client.cnf --single-transaction \
   --routines --events --triggers njit_course_checker > njit-backup.sql
 ```
 
+### Migration Order
+
 Inspect `SHOW CREATE TABLE` and `SHOW GRANTS`. Apply only missing migrations,
 in order, from the project root. Fresh installs have the current schema.
 MariaDB commits DDL one statement at a time. If an upgrade stops partway
@@ -395,7 +396,7 @@ section IDs, and watches after the upgrade.
 - [03-cancelled-status.sql](../database/migrations/03-cancelled-status.sql) adds the `CANCELLED` status.
 - [04-section-activity.sql](../database/migrations/04-section-activity.sql) adds `Sections.is_active`.
 - [05-remove-snapshot-generation.sql](../database/migrations/05-remove-snapshot-generation.sql) optionally drops two experimental columns.
-- [06-email-outbox.sql](../database/migrations/06-email-outbox.sql) adds verification and outbox tables, default-off watch preferences, and section revisions starting at zero. Keep the additive schema if the application is rolled back.
+- [Migration 06](#migration-06) adds the verification and notification schema.
 
 ### Migrations 04 and 05
 
@@ -432,36 +433,61 @@ step. Recovering the dropped values requires the backup and a reviewed schema
 change. Leave unrelated experimental columns alone and check custom defaults
 or triggers before using the current app or rolling back to older code.
 
-### Set Up the Local Email Account
+### Migration 06
 
-On a fresh Compose volume the init hook sets up the worker when its password
-is configured. An existing volume skips the hook. For an existing volume,
-back it up, stop checker, backend, and worker if running, and apply 06 if
-missing. Use the original root password for the volume. Set
-`EMAIL_WORKER_DB_PASSWORD` to a 64-character hex password, or the original
-worker password if the account exists.
+[06-email-outbox.sql](../database/migrations/06-email-outbox.sql) adds the
+verification and outbox tables, default-off watch preferences, and section
+revisions starting at zero. The current backend requires this schema in both
+email modes. Keep the additive schema if you roll back the application.
 
-Run the database by itself so it picks up the current environment. Use your
-usual project name and the root Compose file.
+[Back up the database](#back-up-an-existing-database) and check the
+[migration order](#migration-order) before applying 06. Pause application and
+checker writes. For an existing Compose volume, stop the checker, backend,
+and worker if running, using the original Compose project, files, and
+profiles. Keep the original root password for the volume. From the project
+root, start just MariaDB so it picks up the current environment.
 
 ```bash
 docker compose up -d db
 ```
 
-Wait for MariaDB to accept socket connections. Apply the SQL command only
-if migration 06 is missing, then run the worker hook.
+Wait for MariaDB to accept socket connections. Run this command only if
+migration 06 is missing.
 
 ```bash
 docker compose exec -T db bash -c \
   'MYSQL_PWD="$MARIADB_ROOT_PASSWORD" exec mariadb --protocol=socket --user=root njit_course_checker' \
   < database/migrations/06-email-outbox.sql
+```
+
+On a standalone MariaDB host, apply the same SQL file using your operator
+client settings. For RDS, use the
+[approved RDS upgrade](../docs/it-342.md#upgrade-an-existing-rds-database-to-migration-06).
+
+Verify the new columns, tables, and grants before starting application
+services. If a migration stopped partway through, inspect the current schema
+before running any remaining statements. For Compose with email enabled,
+provision the worker account before starting the worker.
+
+### Set Up the Local Email Account
+
+On a fresh Compose volume, the init hook sets up the worker when its password
+is configured. An existing volume skips the hook. For an existing volume,
+back it up and set `EMAIL_WORKER_DB_PASSWORD` to a 64-character hex password,
+or keep the original password if the worker account already exists.
+
+Follow the [database-only startup and socket check](#migration-06), keeping
+the original root password. Apply migration 06 only if missing. Once MariaDB
+accepts socket connections and the schema is ready, run the worker hook.
+
+```bash
 docker compose exec -T db bash /docker-entrypoint-initdb.d/02-email-worker.sh
 ```
 
-Verify the new columns, tables, and grants before resuming writes. Rerun the hook to
-reapply grants. It verifies the existing password before changing grants.
-If a fresh init leaves the database unhealthy, check `docker compose logs db`
-and correct the cause. Once the schema is present and the server accepts
-connections, rerun the manual hook. The init failure marker keeps Compose
-unhealthy until provisioning succeeds. Start the full stack using the
+Verify the worker grants before resuming writes. Rerun the hook to reapply
+grants. It verifies the existing password before changing grants. If a fresh
+init leaves the database unhealthy, check `docker compose logs db` and correct
+the cause. Once the schema is present and the server accepts connections,
+rerun the manual hook. The init failure marker keeps Compose unhealthy until
+provisioning succeeds. Start the full stack using the
 [matching email mode](../docs/operations.md#email-setup).

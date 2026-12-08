@@ -1,12 +1,12 @@
 # AWS Runtime Operations
 
-Use the [IT 342 AWS deployment guide](../../docs/cloud_infrastructure/aws-db-initialization.md)
+Use the [IT 342 AWS deployment guide](../../docs/it-342.md)
 to choose fresh installation, migration, or restoration. The runtime
 scripts reuse the established Terraform state, ECR images, Secrets Manager
 versions, and RDS schema. The validated tags were `m3` for the frontend,
 `m3-email` for the backend and worker, and `m3-checker` for the checker.
 The one-shot initializer definition used `m3-db-init`. Complete the
-[SES sandbox prerequisites](../../docs/cloud_infrastructure/aws-db-initialization.md#enable-ses-sandbox-email)
+[SES sandbox prerequisites](../../docs/it-342.md#enable-ses-sandbox-email)
 before starting the email-enabled runtime.
 
 Run the commands from the project root with Bash, AWS CLI v2, Terraform 1.6
@@ -95,43 +95,8 @@ cached records can cause brief failures during task replacement.
    authenticated database-backed search, and a scheduled Banner sync
    after recovery.
 
-### Recorded recovery results
-
-On December 7, 2026 (EST), the ECS scheduler replaced one task in each
-service. Both replacements ran in `us-east-1b`. The original `us-east-1a`
-replica stayed running in each service.
-
-| Service | Stop request (EST) | Original task → replacement task | Replacement running | Full readiness | Successful / failed requests |
-| --- | --- | --- | ---: | ---: | ---: |
-| Frontend | 01:29:13 | `e33f1a26248d4370bc5f72feaf14f651` → `675e9f255848431082a6c6c3b361d54a` | 71.4 s | 402.1 s | 561 / 0 |
-| Backend | 01:37:06 | `4fb482f27bd348ef9045ed221c567fb9` → `dfa95879245e41b78c90c42a70fe2378` | 39.4 s | 67.7 s | 101 / 0 |
-
-Replacement startup is measured from the stop request to ECS
-`startedAt`. Full readiness includes two running replicas in separate AZs,
-the tier's health checks and the original task reaching `STOPPED`. Both
-current frontend ALB targets were healthy after 74.0 s. The frontend full
-readiness time includes draining and deregistration of the original target.
-For the backend, both containers were healthy and Cloud Map matched the
-current task IDs and IPs.
-
-All 662 sampled requests succeeded. The original authenticated session
-remained usable at the sampled times. The longest gaps in browser session
-sampling were 32.1 s for frontend recovery and 4.7 s for backend recovery.
-The result demonstrates automatic replacement at fixed desired counts.
-Continuous zero downtime, AZ loss, RDS failover and automatic horizontal
-scaling were outside the test scope.
-
-Final desired and running counts were 2 frontend, 2 backend, 1 checker and
-1 worker, with zero pending. Public health and readiness returned HTTP 200,
-and the original session returned three Spring 2027 ACCT 215 sections.
-RDS stayed available and Multi-AZ. The unchanged checker synchronized
-17 ACCT sections at 01:45:00 EST after both recoveries.
-
-The private `ecs-recovery/` evidence includes `recovery-summary.json`,
-`final-banner-sync.json`, the per-tier AWS timelines, and the timestamped
-public and browser probe logs. See the
-[milestone audit](../../docs/cloud_infrastructure/aws-db-initialization.md#milestone-3-rubric-audit)
-for the evidence bundle path.
+See the IT 342 guide for the
+[recorded December 7 recovery results](../../docs/it-342.md#recorded-recovery-results).
 
 ## Convert the existing RDS instance to Multi-AZ
 
@@ -281,8 +246,9 @@ instance charges resume.
 
 ### Operator shutdown checklist
 
-From the repository root, confirm that STS returns the deployment account
-(`010603499490`) and Terraform reports `default` before checking resources.
+From the repository root, confirm that STS returns the expected deployment
+account from your private deployment records and Terraform reports `default`
+before checking resources.
 
 ```bash
 export AWS_PROFILE=njit-terraform AWS_REGION=us-east-1 AWS_PAGER=""

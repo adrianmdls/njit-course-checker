@@ -1,10 +1,11 @@
 # NJIT Course Availability Checker
 
-A web application for checking NJIT course availability. The IT 342 deployment
-runs on AWS ECS Fargate. Search for sections by
-term and department, check seat counts, and save sections to your watchlist.
-Turn on Notify for a watched section to get an email when it opens or closes.
-With email enabled, verify your address before using search or watchlists.
+A self-hosted web application for monitoring NJIT course availability.
+Search by term and department, check section availability and seat counts,
+and save sections to a personal watchlist. The checker periodically syncs
+with NJIT Banner. When email is enabled, users must verify their email address
+before using course search and watchlists. Users can enable Notify for watched
+sections to get an email when a section opens or closes.
 
 ## Project Structure
 
@@ -15,7 +16,7 @@ njit-course-checker/
 ├── src/             Python checker
 ├── database/        MariaDB schema and migrations
 ├── infrastructure/  Terraform and the AWS database initializer
-└── docs/
+└── docs/            Operations, testing, and course deployments
 ```
 
 ## Application Behavior
@@ -35,7 +36,7 @@ Install Git and Docker with Compose. Docker needs internet access to build the
 images, and the checker needs access to Banner.
 
 ```bash
-git clone https://github.com/adrianmdls/njit-course-checker.git
+git clone --branch multi-container https://github.com/adrianmdls/njit-course-checker.git
 cd njit-course-checker
 cp .env.example .env
 ```
@@ -57,9 +58,14 @@ If you are reusing a database, back it up and check the
 
 ## Documentation
 
-- [Local Operations](docs/operations.md) covers Compose, [Mailpit and external SMTP](docs/operations.md#email-setup), logs, and troubleshooting.
-- [IT 340 VM Deployment](docs/operations.md#it-340-vm-deployment) covers the three VM roles, network setup, and demo.
-- [IT 342 AWS Deployment](docs/cloud_infrastructure/aws-db-initialization.md) covers installation and restoration. The [architecture diagram](docs/cloud_infrastructure/IT%20342%20Architecture%20Diagram.drawio) shows the deployed environment, and the [milestone audit](docs/cloud_infrastructure/aws-db-initialization.md#milestone-3-rubric-audit) maps the rubric to the recorded results.
-- [Testing](docs/development/banner-smoke-test.md) covers quick checks and the full test suite.
-- [Backend](backend/README.md) and [Frontend](frontend/README.md) cover the API, database, and React development.
-- Development notes cover [Banner parsing](docs/development/phase-1-sync.md), [scheduling](docs/development/phase-2-sync.md), [watchlists](docs/development/phase-3-watchlists.md), and [section activity](docs/development/section-activity.md).
+### Application
+
+- [Operations](docs/operations.md) covers Docker Compose, configuration, email setup, logging, and troubleshooting.
+- [Testing](docs/testing.md) covers unit, integration, browser, and database checks.
+- [Backend](backend/README.md) covers the API, authentication, database, and email services.
+- [Frontend](frontend/README.md) covers React development and production builds.
+
+### Academic Deployments
+
+- [IT 340](docs/it-340.md) covers the VM deployment, networking, security, and logging.
+- [IT 342](docs/it-342.md) covers the AWS deployment, infrastructure, and recorded validation.
