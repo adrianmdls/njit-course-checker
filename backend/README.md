@@ -359,7 +359,7 @@ credentials out of the app. The worker should use `njit_email_worker` with
 That account can work on the outbox and tokens without reading password
 hashes or sessions.
 
-For RDS, use the [AWS initializer](../docs/cloud_infrastructure/aws-db-initialization.md#initialize-rds).
+For RDS, use the [AWS initializer](../docs/it-342.md#initialize-rds).
 It checks the schema and manages the TLS-only application account. The
 Compose app account is set up by the MariaDB image for the local database.
 Use the narrower grants above when you set up a host database account.
