@@ -20,9 +20,7 @@ program listings. [Department verification](../department-verification.json)
 records the sources, exclusions, and unconfirmed codes. The list establishes
 catalog membership. Banner offerings can vary by term.
 
-The synthetic DS fixtures cover duplicate CRNs and title handling. An earlier
-DS submission for term 202710 returned HTTP 400. The rejected field and
-snapshot are unavailable, so the cause is still unknown. See the
+The synthetic DS fixtures cover duplicate CRNs and title handling. See the
 [current snapshot format](../../backend/README.md#internal-department-synchronization).
 
 ## Checker Scheduling

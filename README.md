@@ -3,9 +3,9 @@
 A self-hosted web application for monitoring NJIT course availability.
 Search by term and department, check section availability and seat counts,
 and save sections to a personal watchlist. The checker periodically syncs
-with NJIT Banner. With email enabled, verify your address to use search
-and watchlists, and turn on Notify for a section to get an email when it
-opens or closes.
+with NJIT Banner. When email is enabled, users must verify their email address
+before using course search and watchlists. Users can enable Notify for watched
+sections to get an email when a section opens or closes.
 
 ## Project Structure
 
