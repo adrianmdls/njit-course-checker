@@ -181,7 +181,7 @@ observations update and reactivate sections. Omitted rows keep their previous
 values and timestamps. An empty snapshot only records department completion.
 The response counts status changes on previously active sections. New or
 reactivated sections establish a baseline. The response fields are `courses`,
-`sections`, and `status_changes`. See [section activity](../docs/development/section-activity.md).
+`sections`, and `status_changes`. See [section activity](../docs/development/application-behavior.md#section-activity).
 
 New sections start at status revision `0`. The revision advances once for an
 explicit status change or reactivation, including transitions involving

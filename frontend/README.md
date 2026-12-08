@@ -40,5 +40,5 @@ Nginx serves the output in `dist/`. The HTML shell revalidates on navigation.
 Assets with content hashes can be cached for a year. Refresh an open tab after
 deployment to load the new build.
 
-See [Testing](../docs/development/banner-smoke-test.md) for frontend tests,
+See [Testing](../docs/testing.md) for frontend tests,
 lint, and Chrome checks.

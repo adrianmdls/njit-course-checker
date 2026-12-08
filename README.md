@@ -60,6 +60,6 @@ If you are reusing a database, back it up and check the
 - [Local Operations](docs/operations.md) covers Compose, [Mailpit and external SMTP](docs/operations.md#email-setup), logs, and troubleshooting.
 - [IT 340 VM Deployment](docs/it-340.md) covers the VM roles, network setup, and demo.
 - [IT 342 AWS Deployment](docs/it-342.md) covers installation and restoration. The [architecture diagram](docs/architecture/it-342.drawio) shows the deployed environment, and the [milestone audit](docs/it-342.md#milestone-3-rubric-audit) maps the rubric to the recorded results.
-- [Testing](docs/development/banner-smoke-test.md) covers quick checks and the full test suite.
+- [Testing](docs/testing.md) covers quick checks and the full test suite.
 - [Backend](backend/README.md) and [Frontend](frontend/README.md) cover the API, database, and React development.
-- Development notes cover [Banner parsing](docs/development/phase-1-sync.md), [scheduling](docs/development/phase-2-sync.md), [watchlists](docs/development/phase-3-watchlists.md), and [section activity](docs/development/section-activity.md).
+- Development notes cover [Banner parsing](docs/development/application-behavior.md#banner-parsing), [scheduling](docs/development/application-behavior.md#checker-scheduling), [watchlists](docs/development/application-behavior.md#persistent-watchlists), and [section activity](docs/development/application-behavior.md#section-activity).

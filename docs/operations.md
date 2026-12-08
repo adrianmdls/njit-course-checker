@@ -245,7 +245,7 @@ transient failures and skipped watched pairs. Invalid configuration or
 rejected API access stops both schedules and preserves the cursor. Fix the
 settings and recreate the checker. If a submission times out, Express may
 still save it. Check the recorded department sync and section last-seen times.
-See [Section Activity](development/section-activity.md).
+See [Section Activity](development/application-behavior.md#section-activity).
 
 ### Cursor and Lock Recovery
 

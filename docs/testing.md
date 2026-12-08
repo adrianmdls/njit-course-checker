@@ -62,7 +62,7 @@ credentials, and no published database port.
 )
 ```
 
-## Banner Pipeline
+## Application Integration Tests
 
 Install Docker with Compose and use Python 3 on the host. Docker needs internet
 access to pull images and install packages during builds.
@@ -71,14 +71,15 @@ access to pull images and install packages during builds.
 python3 -B tests/integration/test_pipeline.py
 ```
 
-The runner ignores the app's `.env` and uses saved Banner fixtures. It starts
+The runner ignores the app's `.env` and uses
+[saved Banner fixtures](../tests/fixtures/banner-snapshots.json). It starts
 a separate Compose project with a temporary MariaDB database and loopback
 frontend port, then removes the project and its test data. It covers scheduled
 ingestion, omitted rows, rollback, the 5 MiB ingestion limit, search, watches,
 and Compose wiring, including Mailpit and SMTP configuration. The checker
 fixture uses the API with no direct database connection.
 
-## Chrome Tests
+## Browser Tests
 
 Install Node.js 24 or newer and Chrome or Chromium. Set `CHROME_BIN` if the
 browser is outside the default macOS Chrome path. Use Docker Compose with
@@ -90,7 +91,7 @@ RUN_BROWSER_TESTS=1 python3 -B tests/integration/test_pipeline.py
 
 This runs the ordinary pipeline and opens the built app in Chrome to check
 search, watchlists, sign-in, session expiry, and recovery after a database
-outage. The [auth override](../../tests/integration/auth-compose.yaml) keeps
+outage. The [auth override](../tests/integration/auth-compose.yaml) keeps
 the temporary database mounted through its restart. The runner removes the
 temporary data and browser profiles.
 
@@ -112,16 +113,17 @@ python3 -B tests/integration/test_local_email_initialization.py
 This checks fresh worker grants, existing-volume setup, and recovery after
 a failed initialization.
 
-Use the Chrome prerequisites above for the separate verification browser
-suite. Its stale-worker check reads `backend/src/email-worker.js` from Git
-revision `47207fd54952cea65b4d7a1e8330426716132789`. If a shallow clone lacks
+Use the [browser prerequisites](#browser-tests) for the separate verification
+browser suite. Its stale-worker check reads `backend/src/email-worker.js`
+from Git revision `47207fd54952cea65b4d7a1e8330426716132789`. If a shallow clone lacks
 it, fetch the history that contains that revision first.
 
 ```bash
 python3 -B tests/integration/test_email_verification_browser.py
 ```
 
-The test uses Mailpit, disposable accounts, and its own database. It covers
+The test uses its own [Compose override](../tests/integration/email-browser-compose.yaml),
+Mailpit, disposable accounts, and a temporary database. It covers
 the verification link, restricted access before confirmation, and delivery
 of a course notification.
 
@@ -146,8 +148,8 @@ Without `TEST_DB_TLS_CA_FILE`, the live case skips.
 
 1. Run the Python and frontend checks, including lint and build.
 2. Run the serial backend suite against disposable MariaDB. This step is
-   required. The Banner pipeline does not run the standalone backend tests
-   for migrations, the initializer, and sessions.
+   required for the standalone backend tests for migrations, the initializer,
+   and sessions.
 3. Run the pipeline once with Chrome. That run includes the ordinary pipeline.
 4. Run the database provisioning and email verification browser tests.
 5. Run the live TLS test separately when the disposable fixture is available.
