@@ -15,11 +15,12 @@ import requests
 
 
 def load_probe_module(name, filename):
-    spec = importlib.util.spec_from_file_location(name, Path(__file__).parent / "integration" / filename)
+    directory = Path(__file__).resolve().parent / "integration"
+    spec = importlib.util.spec_from_file_location(name, directory / filename)
     module = importlib.util.module_from_spec(spec)
     # checker_probe installs a SQL import guard for its separate container process.
     # Keep that guard and its /workspace path out of this unit-test process.
-    with patch.object(sys, "meta_path", list(sys.meta_path)), patch.object(sys, "path", list(sys.path)):
+    with patch.object(sys, "meta_path", list(sys.meta_path)), patch.object(sys, "path", [str(directory), *sys.path]):
         spec.loader.exec_module(module)
     return module
 

@@ -5,8 +5,9 @@ import { basename, isAbsolute } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { devTools } from './chrome_pipe.mjs'
 
-const { project, origin, backend, inbox, profile, compose, settings } = JSON.parse(readFileSync(0, 'utf8'))
-assert.match(project, /^njit-verify-test-[a-f0-9]{10}$/)
+const { project, runId, origin, backend, inbox, profile, compose } = JSON.parse(readFileSync(0, 'utf8'))
+assert.match(project, /^njit-verify-test-[a-f0-9]{32}$/)
+assert.match(runId, /^[a-f0-9]{32}$/)
 assert.match(backend, /^[a-f0-9]{64}$/)
 assert.match(origin, /^http:\/\/localhost:[1-9]\d{0,4}$/)
 assert.match(inbox, /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/)
@@ -19,6 +20,7 @@ function docker(...args) {
 
 const [container] = JSON.parse(docker('inspect', '--type', 'container', backend))
 assert.equal(container.Config.Labels['com.docker.compose.project'], project)
+assert.equal(container.Config.Labels['io.njit.course-checker.integration-run'], runId)
 assert.equal(container.Config.Labels['com.docker.compose.service'], 'backend')
 assert.ok(container.Config.Env.includes('DB_HOST=db') && container.Config.Env.includes('DB_PASSWORD=integration-only-password'))
 
@@ -228,7 +230,7 @@ try {
   const oldAsset = await asset()
   const oldDocument = await evaluate('performance.timeOrigin')
   const deploy = (...args) => execFileSync('docker', [...compose, ...args], {
-    env: { ...process.env, ...settings }, timeout: 120000, stdio: 'pipe',
+    timeout: 120000, stdio: 'pipe',
   })
   deploy('build', 'frontend')
   deploy('up', '-d', '--no-deps', '--no-build', 'frontend')

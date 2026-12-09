@@ -1,13 +1,11 @@
 """Exercise the real local Compose MariaDB service on disposable named volumes."""
 
-import os
 from pathlib import Path
-import subprocess
 import tempfile
 import time
 import unittest
-import uuid
 
+from docker_fixture import DockerFixture, docker_environment
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKER_PASSWORD = "a" * 64
@@ -20,7 +18,6 @@ ACCOUNT_COUNT = "SELECT COUNT(*) FROM mysql.user WHERE User = 'njit_email_worker
 
 class LocalEmailInitializationTests(unittest.TestCase):
     def stack(self, legacy=False):
-        project = f"njit-init-test-{uuid.uuid4().hex[:12]}"
         scratch = tempfile.TemporaryDirectory(prefix="njit-init-test-")
         self.addCleanup(scratch.cleanup)
         overlay = Path(scratch.name) / "compose.fixture.yaml"
@@ -36,21 +33,16 @@ class LocalEmailInitializationTests(unittest.TestCase):
       - ./backend/test/fixtures/pre-email-schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
 """
         overlay.write_text(fixture)
-        base = ["docker", "compose", "--env-file", os.devnull, "-p", project,
-                "-f", str(ROOT / "compose.yaml"), "-f", str(overlay)]
-        env = dict(os.environ, DB_ROOT_PASSWORD=ROOT_PASSWORD, DB_PASSWORD="fixture-only-app-password",
-                   SESSION_SECRET="fixture-only-session-secret-at-least-32-bytes",
-                   CHECKER_TERMS='["202710"]', EMAIL_ENABLED="false", EMAIL_WORKER_DB_PASSWORD="")
+        env = docker_environment(DB_ROOT_PASSWORD=ROOT_PASSWORD, DB_PASSWORD="fixture-only-app-password",
+                                 SESSION_SECRET="fixture-only-session-secret-at-least-32-bytes",
+                                 CHECKER_TERMS='["202710"]', EMAIL_ENABLED="false", EMAIL_WORKER_DB_PASSWORD="")
+        stack = DockerFixture("njit-init-test", [ROOT / "compose.yaml", overlay], env)
+        stack.prepare(scratch.name)
+        self.addCleanup(stack.cleanup)
 
         def command(*args, settings=None, input=None, check=True):
-            result = subprocess.run(base + list(args), cwd=ROOT, env={**env, **(settings or {})},
-                                    input=input, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                    text=True, timeout=90)
-            if check and result.returncode:
-                self.fail(f"Disposable Compose {args[0]} failed\n{result.stdout}\n{result.stderr}")
-            return result
+            return stack.command(*args, settings=settings, input=input, check=check, timeout=90)
 
-        self.addCleanup(command, "down", "--volumes", "--remove-orphans")
         return command
 
     def start_db(self, command, settings=None):

@@ -74,10 +74,23 @@ python3 -B tests/integration/test_pipeline.py
 The runner ignores the app's `.env` and uses
 [saved Banner fixtures](../tests/fixtures/banner-snapshots.json). It starts
 a separate Compose project with a temporary MariaDB database and loopback
-frontend port, then removes the project and its test data. It covers scheduled
-ingestion, omitted rows, rollback, the 5 MiB ingestion limit, search, watches,
-and Compose wiring, including Mailpit and SMTP configuration. The checker
-fixture uses the API with no direct database connection.
+frontend port. It covers scheduled ingestion, omitted rows, rollback, the
+5 MiB ingestion limit, search, watches, and Compose wiring, including Mailpit
+and SMTP configuration. The checker fixture uses the API with no direct
+database connection.
+
+The pipeline, database provisioning, and verification browser suites use
+unique Compose projects and image tags. Cleanup checks ownership before
+removing containers, networks, volumes, and locally built fixture images.
+It runs after successful tests and after setup errors. Pulled base images
+and Docker build cache remain available for later runs.
+
+Run the cleanup regression with Docker Compose and the `mariadb:lts` image
+available locally.
+
+```bash
+python3 -B tests/integration/test_docker_fixture.py
+```
 
 ## Browser Tests
 
@@ -150,6 +163,7 @@ Without `TEST_DB_TLS_CA_FILE`, the live case skips.
 2. Run the serial backend suite against disposable MariaDB. This step is
    required for the standalone backend tests for migrations, the initializer,
    and sessions.
-3. Run the pipeline once with Chrome. That run includes the ordinary pipeline.
+3. Run the cleanup regression and the pipeline once with Chrome. The Chrome
+   run includes the ordinary pipeline.
 4. Run the database provisioning and email verification browser tests.
 5. Run the live TLS test separately when the disposable fixture is available.

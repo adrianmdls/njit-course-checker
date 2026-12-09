@@ -5,17 +5,16 @@ checkout must fetch the history containing that revision before running it.
 """
 
 import json
-import os
 import socket
 import subprocess
 import tempfile
 import time
 import unittest
-import uuid
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
+from docker_fixture import DockerFixture, RUN_LABEL, docker_environment
 from test_pipeline import COMPOSE, ROOT, run_browser
 
 
@@ -38,13 +37,12 @@ def read_stale_worker_source():
 class EmailVerificationBrowserTests(unittest.TestCase):
     def test_disposable_verification_and_course_notification(self):
         stale_worker_source = read_stale_worker_source()
-        with socket.socket() as listener:
-            listener.bind(("127.0.0.1", 0))
-            port = listener.getsockname()[1]
-        project = f"njit-verify-test-{uuid.uuid4().hex[:10]}"
-        base = ["docker", "compose", "--env-file", os.devnull, "-p", project,
-                "-f", str(ROOT / "compose.yaml"), "-f", str(COMPOSE.with_name("email-browser-compose.yaml")),
-                "--profile", "email", "--profile", "mailpit"]
+        scratch = tempfile.TemporaryDirectory(prefix="njit-email-test-")
+        self.addCleanup(scratch.cleanup)
+        listener = socket.socket()
+        self.addCleanup(listener.close)
+        listener.bind(("127.0.0.1", 0))
+        port = listener.getsockname()[1]
         settings = dict(INTEGRATION_HTTP_PORT=str(port), APP_ORIGIN=f"http://localhost:{port}",
                         APP_ENV="development", SESSION_SECRET="disposable-browser-session-secret",
                         DB_ROOT_PASSWORD="fixture-root-password", DB_PASSWORD="integration-only-password",
@@ -53,13 +51,15 @@ class EmailVerificationBrowserTests(unittest.TestCase):
                         EMAIL_WORKER_DB_PASSWORD="c" * 64, EMAIL_FROM="course-checker@example.invalid",
                         SMTP_HOST="mailpit", SMTP_PORT="1025",
                         SMTP_TLS_MODE="none", SMTP_USER="", SMTP_PASSWORD="", API_SCHEME="http")
-        env = {**os.environ, **settings}
+        env = docker_environment(**settings)
+        stack = DockerFixture("njit-verify-test", [ROOT / "compose.yaml", COMPOSE.with_name("email-browser-compose.yaml")],
+                              env, profiles=("email", "mailpit"))
+        previous_frontend = f"{stack.project}-frontend-previous"
+        stack.prepare(scratch.name, extra_images=(previous_frontend,))
+        self.addCleanup(stack.cleanup)
 
         def command(*args, override=None):
-            options = ["-f", str(override)] if override else []
-            result = subprocess.run(base + options + list(args), env=env, capture_output=True, text=True, timeout=600)
-            self.assertEqual(result.returncode, 0, f"Disposable Compose {args[0]} failed\n{result.stdout}\n{result.stderr}")
-            return result.stdout.strip()
+            return stack.command(*args, override=override).stdout.strip()
 
         def http(url, data=None):
             request = Request(url)
@@ -109,7 +109,6 @@ class EmailVerificationBrowserTests(unittest.TestCase):
         healthy = (200, {"status": "ready", "database": "ready", "email": "ready"})
         delayed = (503, {"status": "unavailable", "database": "ready", "email": "unavailable"})
 
-        self.addCleanup(command, "down")
         config = json.loads(command("config", "--format", "json"))
         mounts = config["services"]["db"]["volumes"]
         self.assertEqual([m["type"] for m in mounts if m["target"] == "/var/lib/mysql"], ["tmpfs"])
@@ -120,10 +119,12 @@ class EmailVerificationBrowserTests(unittest.TestCase):
             # Keep the previous asset distinct even after Commit 7 becomes HEAD.
             with (Path(old) / "frontend/src/main.jsx").open("a", encoding="utf-8") as main:
                 main.write("\ndocument.documentElement.dataset.fixturePreviousBuild = 'true'\n")
-            build = subprocess.run(["docker", "build", "-t", f"{project}-frontend", f"{old}/frontend"],
-                                   capture_output=True, text=True, timeout=600)
-            self.assertEqual(build.returncode, 0, build.stderr)
+            # Keep the old image identifiable after Compose rebuilds the current tag.
+            stack.docker("build", "--label", f"{RUN_LABEL}={stack.run_id}",
+                         "-t", config["services"]["frontend"]["image"], "-t", previous_frontend,
+                         f"{old}/frontend", timeout=600)
         command("build", "backend", "email-worker")
+        listener.close()
         command("up", "-d", "--no-build", "--wait", "--wait-timeout", "120", "frontend", "backend", "db", "mailpit")
         ready(delayed)
         self.assertEqual(http(settings["APP_ORIGIN"] + "/api/health"),
@@ -171,14 +172,15 @@ class EmailVerificationBrowserTests(unittest.TestCase):
         command("up", "-d", "--no-build", "--wait", "--wait-timeout", "90", "email-worker")
         ready(healthy)
         identity = {
-            "project": project,
+            "project": stack.project,
+            "runId": stack.run_id,
             "origin": settings["APP_ORIGIN"],
             "backend": backend,
             "inbox": inbox,
-            "compose": base[1:],
-            "settings": settings,
+            "compose": stack.compose[1:],
         }
-        browser = run_browser(["node", str(COMPOSE.with_name("email_verification_browser.mjs"))], identity, timeout=240)
+        browser = run_browser(["node", str(COMPOSE.with_name("email_verification_browser.mjs"))], identity, timeout=240,
+                              environment=env)
         self.assertEqual(browser.returncode, 0, browser.stdout)
         print(browser.stdout, flush=True)
 
