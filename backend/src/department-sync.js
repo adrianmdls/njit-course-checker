@@ -1,6 +1,6 @@
 const express = require('express');
 const { createHash, timingSafeEqual } = require('node:crypto');
-const { enqueueCourseNotifications } = require('./course-notifications');
+const { reconcileCourseNotifications } = require('./course-notifications');
 
 function fail(status, message) {
   return Object.assign(new Error(message), { status });
@@ -73,6 +73,7 @@ async function synchronize(pool, snapshot, emailEnabled) {
     await connection.beginTransaction();
     let statusChanges = 0;
     const courseIds = new Map();
+    const notificationChanges = [];
     for (const [number, title] of courses) {
       await connection.execute(`INSERT INTO Courses (subject, course_number, title) VALUES (?, ?, ?)
         ON DUPLICATE KEY UPDATE title = VALUES(title)`, [subject, number, title]);
@@ -101,12 +102,14 @@ async function synchronize(pool, snapshot, emailEnabled) {
         const [[owner]] = await connection.execute('SELECT subject FROM Sections WHERE term = ? AND crn = ?', [term, section.crn]);
         if (owner.subject !== subject) throw fail(409, 'CRN belongs to another subject');
       }
-      if (emailEnabled && wasActive && statusChanged && [existing.status, section.status].every(
-        status => status === 'OPEN' || status === 'CLOSED')) {
+      if (emailEnabled && advanceRevision) {
         const revision = (BigInt(existing.status_revision) + 1n).toString();
-        await enqueueCourseNotifications(connection, existing.id, revision, section.status);
+        const notify = wasActive && [existing.status, section.status].every(
+          status => status === 'OPEN' || status === 'CLOSED');
+        notificationChanges.push({ sectionId: existing.id, revision, status: section.status, notify });
       }
     }
+    if (notificationChanges.length) await reconcileCourseNotifications(connection, notificationChanges);
     // Structural validation cannot prove Banner returned every section. Preserve
     // omitted rows exactly; only explicit observations update/reactivate sections.
     // Department completion records accepted work, not upstream completeness.

@@ -15,8 +15,9 @@ import sys
 import tempfile
 import time
 import unittest
-import uuid
 from urllib.request import urlopen
+
+from docker_fixture import DockerFixture, docker_environment
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,13 +44,18 @@ def signal_browser_group(group, signum):
             raise
 
 
-def run_browser(command, identity, *, timeout, terminate_grace=2):
+def run_browser(command, identity, *, timeout, environment=None, terminate_grace=2):
+    if environment is None:
+        environment = docker_environment()
+    browser_settings = {name: os.environ[name] for name in ("CHROME_BIN", "ACCOUNT_SETTINGS_SCREENSHOTS")
+                        if name in os.environ}
     with tempfile.TemporaryDirectory(prefix="njit-browser-test-") as profile, \
          tempfile.TemporaryFile(mode="w+", encoding="utf-8") as request:
         json.dump({**identity, "profile": os.path.abspath(profile)}, request)
         request.seek(0)
         helper = subprocess.Popen(command, stdin=request, stdout=subprocess.PIPE,
-                                  stderr=subprocess.STDOUT, start_new_session=True)
+                                  stderr=subprocess.STDOUT, start_new_session=True,
+                                  env={**environment, **browser_settings})
         output = bytearray()
         finished = False
         try:
@@ -85,10 +91,10 @@ def run_browser(command, identity, *, timeout, terminate_grace=2):
 class ApplicationComposeEmailTests(unittest.TestCase):
     @staticmethod
     def render(*options, email_enabled="true", smtp=None):
-        env = dict(PATH=os.environ["PATH"], DB_PASSWORD="fixture-only-db",
-                   DB_ROOT_PASSWORD="fixture-only-root", SESSION_SECRET="fixture-only-session-secret",
-                   CHECKER_TERMS='["202710"]', EMAIL_ENABLED=email_enabled,
-                   EMAIL_TOKEN_ENCRYPTION_KEY="b" * 64, EMAIL_WORKER_DB_PASSWORD="c" * 64)
+        env = docker_environment(DB_PASSWORD="fixture-only-db", DB_ROOT_PASSWORD="fixture-only-root",
+                                 SESSION_SECRET="fixture-only-session-secret", CHECKER_TERMS='["202710"]',
+                                 EMAIL_ENABLED=email_enabled, EMAIL_TOKEN_ENCRYPTION_KEY="b" * 64,
+                                 EMAIL_WORKER_DB_PASSWORD="c" * 64)
         result = subprocess.run(
             ["docker", "compose", "--env-file", os.devnull, "-f", str(ROOT / "compose.yaml"),
              *options, "config", "--format", "json"],
@@ -168,30 +174,25 @@ class ApplicationComposeEmailTests(unittest.TestCase):
 class PipelineTests(unittest.TestCase):
     @classmethod
     def command(cls, *args, input=None):
-        result = subprocess.run(cls.compose + list(args), input=input, text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=600, env=cls.environment)
-        if result.returncode:
-            raise AssertionError(f"Docker command failed: {args[0]}\n{result.stdout}\n{result.stderr}")
-        return result.stdout
+        return cls.stack.command(*args, input=input).stdout
 
     @classmethod
     def setUpClass(cls):
+        scratch = tempfile.TemporaryDirectory(prefix="njit-pipeline-test-")
+        cls.addClassCleanup(scratch.cleanup)
+        files = [COMPOSE]
+        if os.environ.get("RUN_BROWSER_TESTS") == "1":
+            files.append(AUTH_COMPOSE)
         with socket.socket() as listener:
             listener.bind(("127.0.0.1", 0))
             cls.http_port = listener.getsockname()[1]
-        cls.environment = dict(os.environ, INTEGRATION_HTTP_PORT=str(cls.http_port))
-        cls.project = f"njit-banner-test-{uuid.uuid4().hex[:10]}"
-        cls.compose = ["docker", "compose", "--env-file", os.devnull, "-p", cls.project, "-f", str(COMPOSE)]
-        if os.environ.get("RUN_BROWSER_TESTS") == "1":
-            cls.compose.extend(["-f", str(AUTH_COMPOSE)])
-        cls.addClassCleanup(cls.cleanup)
-        print("Building disposable integration stack...", flush=True)
-        cls.command("build", "backend", "checker-test", "frontend")
-        cls.command("up", "-d", "--wait", "--wait-timeout", "120", "frontend", "backend", "db")
-
-    @classmethod
-    def cleanup(cls):
-        cls.command("down", "--volumes", "--remove-orphans")
+            env = docker_environment(INTEGRATION_HTTP_PORT=str(cls.http_port))
+            cls.stack = DockerFixture("njit-banner-test", files, env)
+            cls.stack.prepare(scratch.name)
+            cls.addClassCleanup(cls.stack.cleanup)
+            print("Building disposable integration stack...", flush=True)
+            cls.command("build", "backend", "checker-test", "frontend")
+        cls.command("up", "-d", "--no-build", "--wait", "--wait-timeout", "120", "frontend", "backend", "db")
 
     @classmethod
     def sql(cls, statement, params=None):
@@ -212,7 +213,7 @@ class PipelineTests(unittest.TestCase):
         command = ["node", str(COMPOSE.with_name("course_search_browser.mjs")),
                    f"http://127.0.0.1:{self.http_port}", "empty" if empty else "catalog"]
         identity = {"backendContainer": self.command("ps", "-q", "backend").strip()}
-        browser = run_browser(command, identity, timeout=120)
+        browser = run_browser(command, identity, timeout=120, environment=self.stack.environment)
         self.assertEqual(browser.returncode, 0, browser.stdout)
         print(browser.stdout, flush=True)
 
@@ -224,12 +225,15 @@ class PipelineTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("RUN_BROWSER_TESTS") == "1", "Set RUN_BROWSER_TESTS=1 to run Chrome")
     def test_disposable_authentication_browser_lifecycle(self):
         identity = {
-            "project": self.project,
+            "project": self.stack.project,
+            "runId": self.stack.run_id,
+            "compose": self.stack.compose[1:],
             "origin": f"http://127.0.0.1:{self.http_port}",
             "containers": {service: self.command("ps", "-a", "-q", service).strip()
                            for service in ("backend", "db", "frontend", "db-storage")},
         }
-        browser = run_browser(["node", str(COMPOSE.with_name("auth_browser.mjs"))], identity, timeout=300)
+        browser = run_browser(["node", str(COMPOSE.with_name("auth_browser.mjs"))], identity, timeout=300,
+                              environment=self.stack.environment)
         self.assertEqual(browser.returncode, 0, browser.stdout)
         print(browser.stdout, flush=True)
 
@@ -830,18 +834,15 @@ class PipelineTests(unittest.TestCase):
 
     def test_checker_has_no_database_credentials_imports_or_network_access(self):
         container = self.command("ps", "-q", "db").strip()
-        inspected = subprocess.run(["docker", "inspect", container], check=True,
-                                   stdout=subprocess.PIPE, text=True, timeout=30)
-        network = next(iter(json.loads(inspected.stdout)[0]["NetworkSettings"]["Networks"].values()))
+        inspected = self.stack.docker("container", "inspect", container)
+        network = next(iter(json.loads(inspected)[0]["NetworkSettings"]["Networks"].values()))
         self.assertEqual(self.probe("network", database_ip=network["IPAddress"]), {"database_access": False})
 
     def test_application_compose_environment(self):
-        env = dict(os.environ, DB_PASSWORD="fixture-only-db", DB_ROOT_PASSWORD="fixture-only-root",
-                   SESSION_SECRET="fixture-only-session-secret-0123456789", CHECKER_API_TOKEN="fixture-only-token",
-                   CHECKER_API_URL="http://backend:3000", CHECKER_TERMS='["202710"]')
-        env.pop("EMAIL_ENABLED", None)
-        env.pop("EMAIL_TOKEN_ENCRYPTION_KEY", None)
-        env.pop("EMAIL_WORKER_DB_PASSWORD", None)
+        env = docker_environment(DB_PASSWORD="fixture-only-db", DB_ROOT_PASSWORD="fixture-only-root",
+                                 SESSION_SECRET="fixture-only-session-secret-0123456789",
+                                 CHECKER_API_TOKEN="fixture-only-token", CHECKER_API_URL="http://backend:3000",
+                                 CHECKER_TERMS='["202710"]')
         result = subprocess.run(["docker", "compose", "--env-file", os.devnull, "-f", str(ROOT / "compose.yaml"), "--profile", "email",
                                  "--profile", "mailpit",
                                  "config", "--format", "json"], env=env, check=True,

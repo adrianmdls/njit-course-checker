@@ -1,4 +1,8 @@
 const express = require('express');
+const { readFileSync } = require('node:fs');
+const http = require('node:http');
+const https = require('node:https');
+const { networkInterfaces } = require('node:os');
 const createAuth = require('./auth');
 const createDepartmentSync = require('./department-sync');
 const createCourses = require('./courses');
@@ -15,10 +19,32 @@ function finishRoutes(app) {
   });
 }
 
-function listen(app, port) {
+function listen(server, port, host = '0.0.0.0') {
   return new Promise((resolve, reject) => {
-    const server = app.listen(port, '0.0.0.0', error => error ? reject(error) : resolve(server));
+    server.once('error', reject);
+    server.listen(port, host, () => {
+      server.off('error', reject);
+      resolve(server);
+    });
   });
+}
+
+function checkerListener(port) {
+  const { PRIVATE_CHECKER_INTERFACE: iface, PRIVATE_CHECKER_TLS_CERT_FILE: cert,
+    PRIVATE_CHECKER_TLS_KEY_FILE: key } = process.env;
+  if (iface === undefined && cert === undefined && key === undefined) return {};
+  if (!port || !iface || !cert || !key) {
+    throw new Error('Set PRIVATE_CHECKER_PORT, PRIVATE_CHECKER_INTERFACE and both private checker TLS files together.');
+  }
+  const addresses = (networkInterfaces()[iface] || []).filter(address => address.family === 'IPv4' && !address.internal);
+  if (addresses.length !== 1) {
+    throw new Error('PRIVATE_CHECKER_INTERFACE must have exactly one non-loopback IPv4 address.');
+  }
+  try {
+    return { host: addresses[0].address, tls: { cert: readFileSync(cert), key: readFileSync(key), minVersion: 'TLSv1.2' } };
+  } catch {
+    throw new Error('Unable to read the private checker TLS certificate or key.');
+  }
 }
 
 async function main() {
@@ -28,6 +54,7 @@ async function main() {
       Number(checkerPort) > 65535 || Number(checkerPort) === port)) {
     throw new Error('PRIVATE_CHECKER_PORT must be a valid TCP port different from PORT.');
   }
+  const checker = checkerListener(checkerPort);
   const pool = require('./db');
   const readiness = createReadiness(pool);
   await readiness.checkStartupDatabase();
@@ -47,7 +74,8 @@ async function main() {
     checkerApp = express();
     checkerApp.disable('x-powered-by');
     checkerApp.disable('trust proxy');
-    checkerApp.enable('private checker listener');
+    // The existing isolated ECS listener uses HTTP. The Compose listener uses TLS.
+    if (!checker.tls) checkerApp.enable('private checker listener');
     // Express also handles HEAD and OPTIONS for matching routes by default.
     checkerApp.use('/api/internal/sync', (req, res, next) => {
       if (req.method === 'GET' || req.method === 'POST') return next();
@@ -72,8 +100,11 @@ async function main() {
 
   finishRoutes(app);
   // Report browser health only after any required checker listener is accepting connections.
-  const checkerServer = checkerApp ? await listen(checkerApp, Number(checkerPort)) : null;
-  const server = await listen(app, port);
+  const checkerServer = checkerApp ? await listen(
+    checker.tls ? https.createServer(checker.tls, checkerApp) : http.createServer(checkerApp),
+    Number(checkerPort), checker.host,
+  ) : null;
+  const server = await listen(http.createServer(app), port);
   const servers = checkerServer ? [server, checkerServer] : [server];
   console.log('Backend listening');
 

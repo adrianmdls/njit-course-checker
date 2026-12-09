@@ -56,6 +56,11 @@ as the checker saves sections. MariaDB initializes a fresh volume automatically.
 If you are reusing a database, back it up and check the
 [migrations](backend/README.md#database-and-migrations) before starting.
 
+For a production Compose deployment, follow the
+[production setup](docs/operations.md#production-compose) for the checker
+network and certificates. For AWS restoration, use the
+[runtime operations guide](infrastructure/terraform/README.md).
+
 ## Documentation
 
 ### Application
@@ -66,6 +71,10 @@ If you are reusing a database, back it up and check the
 - [Frontend](frontend/README.md) covers React development and production builds.
 
 ### Academic Deployments
+
+The academic guides record the configurations and validation used during the
+demonstrations. Current release controls are documented in the operations
+guides above.
 
 - [IT 340](docs/it-340.md) covers the VM deployment, networking, security, and logging.
 - [IT 342](docs/it-342.md) covers the AWS deployment, infrastructure, and recorded validation.

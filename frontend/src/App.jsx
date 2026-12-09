@@ -22,6 +22,7 @@ export default function App() {
               <Route path="/register" element={<Register />} />
               <Route element={<RequireAuth verificationPage />}>
                 <Route path={verificationRequiredPath} element={<VerificationRequired />} />
+                <Route path="/delete-account" element={<Account deletionOnly />} />
               </Route>
               <Route element={<RequireAuth />}>
                 <Route path="/dashboard" element={<Dashboard />} />

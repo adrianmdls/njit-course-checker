@@ -6,12 +6,12 @@ const user = { id: 1, username: 'settings_fixture', email: 'settings@example.inv
 const original = 'original fixture password'
 const replacement = 'replacement fixture password'
 
-async function settings(auth, globals = {}) {
+async function settings(auth, globals = {}, props = {}) {
   const locations = []
   const harness = await componentHarness(() => assert.fail('Unexpected fetch'), { user, ...auth }, globals, {
     useNavigate: () => (...args) => locations.push(args),
   })
-  const host = await harness.mount('../src/pages/Account.jsx', 'default')
+  const host = await harness.mount('../src/pages/Account.jsx', 'default', props)
   const element = id => host.find(node => node.props?.id === id)
   const button = label => host.find(node => node.type === 'button' && (node.props['aria-label'] === label || node.props.children.includes(label)))
   const fill = async (id, value) => { element(id).props.onChange({ target: { value } }); await host.flush() }
@@ -93,14 +93,19 @@ test('the change form presents backend feedback and redirects only when sign-in 
   assert.equal(locations[0][1].state.passwordChanged, true)
 })
 
-test('deletion requires confirmation, clears cancelled input and handles pending, error and redirect', async () => {
+async function confirmDeletion(deletionOnly) {
   const request = deferred()
   const sent = []
   const { host, element, button, fill, status, locations } = await settings({ deleteAccount(password) {
     sent.push(password)
     if (sent.length === 1) throw Object.assign(new Error('Check the highlighted fields'), { fields: { currentPassword: 'Current password is incorrect.' } })
     return request.promise
-  } })
+  } }, {}, { deletionOnly })
+  if (deletionOnly) {
+    assert.throws(() => element('account-newPassword'), /Element not found/)
+    assert.throws(() => element('account-email'), /Element not found/)
+    assert.equal(host.find(node => node.type === 'Link').props.to, '/verification-required')
+  }
   const modal = () => host.find(node => node.type === 'dialog')
   let open, focused
   modal().props.ref.current = { showModal() { open = true }, close() { open = false; modal().props.onClose() } }
@@ -142,7 +147,10 @@ test('deletion requires confirmation, clears cancelled input and handles pending
   assert.equal(element('delete-account-password').props.value, '')
   assert.equal(locations[0][0], '/login')
   assert.equal(locations[0][1].replace, true)
-})
+}
+
+test('deletion from account settings requires confirmation and handles pending, error and redirect', () => confirmDeletion(false))
+test('deletion from verification requires confirmation and handles pending, error and redirect', () => confirmDeletion(true))
 
 test('a server retry deadline blocks both actions through modal reopen and expires by elapsed time', async () => {
   let now = 1_000_000

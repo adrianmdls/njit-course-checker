@@ -1,0 +1,55 @@
+services:
+  backend:
+    networks:
+      default: {}
+      email-health: {}
+      checker-api:
+        interface_name: checker0
+        aliases: [checker-api]
+    environment:
+      APP_ENV: production
+      APP_ORIGIN: ${APP_ORIGIN:?Set the production HTTPS origin}
+      CHECKER_API_TOKEN: ${CHECKER_API_TOKEN:?Set the checker API token}
+      PRIVATE_CHECKER_PORT: 3002
+      PRIVATE_CHECKER_INTERFACE: checker0
+      PRIVATE_CHECKER_TLS_CERT_FILE: /run/checker-tls/server.pem
+      PRIVATE_CHECKER_TLS_KEY_FILE: /run/checker-tls/server.key
+    volumes:
+      - type: bind
+        source: ${CHECKER_TLS_CERT_FILE:?Set the checker server certificate path}
+        target: /run/checker-tls/server.pem
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${CHECKER_TLS_KEY_FILE:?Set the checker server key path}
+        target: /run/checker-tls/server.key
+        read_only: true
+        bind:
+          create_host_path: false
+
+  checker:
+    networks: !override [checker-api, checker-egress]
+    environment:
+      CHECKER_API_URL: https://checker-api:3002
+      CHECKER_API_TOKEN: ${CHECKER_API_TOKEN:?Set the checker API token}
+      CHECKER_API_CA_FILE: /run/checker-tls/ca.pem
+    volumes:
+      - type: bind
+        source: ${CHECKER_TLS_CA_FILE:?Set the checker CA bundle path}
+        target: /run/checker-tls/ca.pem
+        read_only: true
+        bind:
+          create_host_path: false
+
+  frontend:
+    environment:
+      API_SCHEME: https
+  email-worker:
+    environment:
+      APP_ENV: production
+
+networks:
+  checker-api:
+    internal: true
+  checker-egress: {}

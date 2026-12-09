@@ -33,6 +33,11 @@ output "backend_repository_url" {
   value       = aws_ecr_repository.backend.repository_url
 }
 
+output "runtime_images" {
+  description = "Planned ECS service images available for preflight before task definitions are resolved."
+  value       = local.runtime_images
+}
+
 output "storage_bucket_name" {
   description = "Name of the private project S3 bucket."
   value       = aws_s3_bucket.project.bucket

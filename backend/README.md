@@ -223,9 +223,11 @@ returns `verification_email_queued: false`. Signed-in users have normal app
 access. Verification POST routes return `503` to signed-in users in this mode.
 
 When email is enabled, an unverified user can sign in, check `/api/auth/me`,
-request or confirm a link, correct their address, and sign out. Course,
-watchlist, and account settings requests return `403` with code
-`EMAIL_VERIFICATION_REQUIRED`. Login and `/api/auth/me` include the boolean
+request or confirm a link, correct their address, and sign out. The
+verification screen also links to password-confirmed account deletion.
+Course, watchlist, and password-change requests require verification and
+return `403` with code `EMAIL_VERIFICATION_REQUIRED` before verification.
+Login and `/api/auth/me` include the boolean
 `email_verification_required`. Public health and checker authentication work
 independently of email verification.
 
@@ -298,18 +300,30 @@ SIGTERM and SIGINT stop polling and allow up to 60 seconds for active work
 and shutdown.
 
 The worker checks SMTP connectivity, TLS, and authentication without sending
-mail, normally every 15 seconds while the loop is making progress. Private
-`GET /health` returns a JSON object containing only `status`. It returns
+mail, normally every 15 seconds while the loop is making progress. The private
+`GET /live` endpoint reports worker progress and database lock ownership.
+It returns `200` for `live` or `503` for `unavailable` or `stopping`.
+The worker refreshes progress by checking the lock during an SMTP send,
+including while the provider reaches its connection, greeting or socket
+timeout. Compose uses `/live`.
+
+Private `GET /health` reports delivery readiness. It returns
 `200` for `ready` or `disabled` and `503` for `unavailable`, `stopping`,
-or `smtp_unavailable`. It defaults to `127.0.0.1:3001`. Change the
+or `smtp_unavailable`. Both endpoints default to `127.0.0.1:3001`. Change the
 listener with `EMAIL_WORKER_HEALTH_HOST` and `EMAIL_WORKER_HEALTH_PORT`
 for separate processes with a private network path.
 
 When idle, the worker checks for due jobs every five seconds. Temporary
 failures retry after five minutes, up to three attempts and before the job's
 deadline. Permanent errors or exhausted attempts fail the job. Expired and
-ineligible jobs are canceled. SMTP acceptance means the server took the
-message, which can still bounce. A crash after acceptance but before the
+ineligible jobs are canceled. Ingestion cancels older pending notifications
+when an observed section advances to a new revision. Cancellation and any
+replacement job commit with the section update. The worker rechecks the course,
+watch, recipient, and pending job after reserving the attempt. It holds no row
+locks during SMTP.
+An opt-out, watch deletion, or section change committed after that final read
+can arrive too late to prevent SMTP acceptance. Acceptance means the server
+took the message, which can still bounce. A crash after acceptance but before the
 database update can cause duplicate delivery. Terminal jobs have their
 payloads cleared. The worker cleans up expired tokens and jobs and removes
 terminal records after 14 days. Cleanup also runs if the worker stays up

@@ -17,6 +17,26 @@ directory for a new working copy. The profile needs deployment permissions
 and access to describe, start, and stop RDS. On first use, the deployment
 identity needs permission to create `AWSServiceRoleForCloudFrontVPCOrigin`.
 
+## Frontend release images
+
+The frontend repository uses immutable tags. Give each release a new tag and
+record its image digest. The lifecycle rule expires only untagged frontend
+images pushed more than 30 days ago. A tag remains available until an operator
+retires it. These controls were added after the IT 342 demonstration.
+
+Roll out these changes in a separate persistent infrastructure plan. Expect
+an in-place repository update and replacement of the lifecycle policy
+resource. Review that plan separately from runtime start and stop.
+[AWS provider lifecycle policy implementation](https://github.com/hashicorp/terraform-provider-aws/blob/v6.72.0/internal/service/ecr/lifecycle_policy.go).
+
+Before retiring a tag, check the running task definitions, the restore
+configuration, and retained rollback releases. Remove only the obsolete tag
+after confirming that it is unreferenced and recording the retired digest.
+An untagged image that already exceeds the age limit can expire in the next
+lifecycle run. Tagged releases consume billed ECR storage while retained.
+[ECR lifecycle policies](https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html)
+and [ECR pricing](https://aws.amazon.com/ecr/pricing/).
+
 ## Start
 
 ```bash
@@ -24,6 +44,13 @@ identity needs permission to create `AWSServiceRoleForCloudFrontVPCOrigin`.
 ```
 
 Review the saved plan from `runtime.tfvars` and type `yes` to apply it.
+Before prompting, the script checks the image references in the saved plan.
+These references come from the same Terraform values as the ECS task
+definitions and are available even while the new CloudFront hostname is
+unknown. The deployment profile needs `ecr:DescribeImages`.
+An unavailable tag stops restoration before any RDS state change or Terraform
+apply. The one-shot initializer is checked separately when it is needed.
+
 The script starts RDS if needed and waits for it to become available. The
 VPC origin and then the distribution each need time to reach `Deployed`.
 Terraform looks up `CloudFront-VPCOrigins-Service-SG` in the project VPC after
@@ -76,6 +103,18 @@ custom-health blocks. For the recorded run, use ECS container health for
 backend and worker health, and Cloud Map for registration-to-task matching.
 Nginx refreshes cached backend answers after 10 seconds. DNS convergence and
 cached records can cause brief failures during task replacement.
+
+### Worker liveness cutover
+
+The ECS worker container health check defaults to `/live`. The backend still
+uses `/health` for delivery readiness. The checked-in runtime configuration
+selects `/health` for the existing `m3-email` image from the academic
+deployment. When restoring that image, use its existing probe path.
+
+After publishing a backend image that serves `/live`, test both endpoints on
+that image and update `backend_image_tag` and `email_worker_health_path` to
+the new tag and `/live` in the same runtime change. During an SMTP outage,
+the new container check stays healthy while `/health` signals delayed delivery.
 
 ## Demonstrate task replacement
 

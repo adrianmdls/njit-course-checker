@@ -30,6 +30,18 @@ variable "enable_email" {
   nullable    = false
 }
 
+variable "email_worker_health_path" {
+  description = "Worker container probe path. Use /health only with an older image that lacks /live."
+  type        = string
+  default     = "/live"
+  nullable    = false
+
+  validation {
+    condition     = contains(["/live", "/health"], var.email_worker_health_path)
+    error_message = "Use /live for a release with worker liveness or /health for the legacy image."
+  }
+}
+
 variable "frontend_image_tag" {
   description = "ECR tag for the frontend image with CloudFront proxy support."
   type        = string

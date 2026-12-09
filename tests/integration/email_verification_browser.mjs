@@ -5,8 +5,9 @@ import { basename, isAbsolute } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { devTools } from './chrome_pipe.mjs'
 
-const { project, origin, backend, inbox, profile, compose, settings } = JSON.parse(readFileSync(0, 'utf8'))
-assert.match(project, /^njit-verify-test-[a-f0-9]{10}$/)
+const { project, runId, origin, backend, inbox, profile, compose } = JSON.parse(readFileSync(0, 'utf8'))
+assert.match(project, /^njit-verify-test-[a-f0-9]{32}$/)
+assert.match(runId, /^[a-f0-9]{32}$/)
 assert.match(backend, /^[a-f0-9]{64}$/)
 assert.match(origin, /^http:\/\/localhost:[1-9]\d{0,4}$/)
 assert.match(inbox, /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/)
@@ -19,6 +20,7 @@ function docker(...args) {
 
 const [container] = JSON.parse(docker('inspect', '--type', 'container', backend))
 assert.equal(container.Config.Labels['com.docker.compose.project'], project)
+assert.equal(container.Config.Labels['io.njit.course-checker.integration-run'], runId)
 assert.equal(container.Config.Labels['com.docker.compose.service'], 'backend')
 assert.ok(container.Config.Env.includes('DB_HOST=db') && container.Config.Env.includes('DB_PASSWORD=integration-only-password'))
 
@@ -228,7 +230,7 @@ try {
   const oldAsset = await asset()
   const oldDocument = await evaluate('performance.timeOrigin')
   const deploy = (...args) => execFileSync('docker', [...compose, ...args], {
-    env: { ...process.env, ...settings }, timeout: 120000, stdio: 'pipe',
+    timeout: 120000, stdio: 'pipe',
   })
   deploy('build', 'frontend')
   deploy('up', '-d', '--no-deps', '--no-build', 'frontend')
@@ -340,6 +342,17 @@ try {
     await verificationRequired()
     assert.ok(await evaluate("!document.querySelector('header a[href=\"/dashboard\"], header a[href=\"/account\"]')"))
   }
+  await followLink('/delete-account')
+  await waitPage("location.pathname === '/delete-account' && Boolean(button('Delete Account'))",
+    'password-confirmed deletion before verification')
+  assert.ok(await evaluate("!document.getElementById('account-newPassword')"))
+  await click('Delete Account')
+  await evaluate("fill('delete-account-password', 'wrong password'); document.querySelector('dialog button[type=submit]').click()")
+  await waitPage(text('dialog [role=alert]', 'Current password is incorrect.'), 'incorrect password rejected')
+  await click('Cancel')
+  await followLink(requiredPath)
+  await verificationRequired()
+  assert.equal((await request('/api/auth/me')).body.user.id, pendingUser.id)
   for (const [path, method, body] of [
     ['/api/courses/options'], ['/api/courses?term=202710&subject=CS'], ['/api/watchlist'],
     ['/api/watchlist', 'POST', { section_id: 1 }], ['/api/watchlist/1', 'PATCH', { notifications_enabled: true }],

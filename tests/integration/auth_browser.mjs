@@ -8,9 +8,10 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { devTools } from './chrome_pipe.mjs'
 
-const { project, origin, containers, profile } = JSON.parse(readFileSync(0, 'utf8'))
+const { project, runId, compose, origin, containers, profile } = JSON.parse(readFileSync(0, 'utf8'))
 const services = ['backend', 'db', 'frontend', 'db-storage']
-assert.match(project, /^njit-banner-test-[a-f0-9]{10}$/)
+assert.match(project, /^njit-banner-test-[a-f0-9]{32}$/)
+assert.match(runId, /^[a-f0-9]{32}$/)
 assert.match(origin, /^http:\/\/127\.0\.0\.1:[1-9]\d{0,4}$/)
 const port = new URL(origin).port
 assert.ok(port, 'The disposable frontend must use an explicit loopback port')
@@ -19,10 +20,12 @@ assert.ok(services.every(service => /^[a-f0-9]{64}$/.test(containers?.[service])
 assert.ok(typeof profile === 'string' && isAbsolute(profile) && basename(profile).startsWith('njit-browser-test-')
   && readdirSync(profile).length === 0, 'The pipeline must supply a new browser profile directory')
 const directory = fileURLToPath(new URL('.', import.meta.url)).replace(/\/$/, '')
-const files = ['compose.yaml', 'auth-compose.yaml'].map(name => join(directory, name))
-const compose = ['compose', '--env-file', '/dev/null', '-p', project, ...files.flatMap(file => ['-f', file])]
-const environment = { ...process.env, INTEGRATION_HTTP_PORT: port }
-const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', env: environment, timeout: 60000 })
+const files = compose.flatMap((value, index) => value === '-f' ? [compose[index + 1]] : [])
+assert.deepEqual(files.slice(0, 2), ['compose.yaml', 'auth-compose.yaml'].map(name => join(directory, name)))
+assert.equal(files.length, 3)
+assert.equal(basename(files[2]), 'ownership.json')
+assert.deepEqual(compose, ['compose', '--env-file', '/dev/null', '-p', project, ...files.flatMap(file => ['-f', file])])
+const docker = (...args) => execFileSync('docker', args, { encoding: 'utf8', timeout: 60000 })
 const volume = `${project}_auth-db`
 
 function inspectStack() {
@@ -35,6 +38,7 @@ function inspectStack() {
     const labels = container.Config.Labels
     assert.equal(container.Id, containers[service])
     assert.equal(labels['com.docker.compose.project'], project)
+    assert.equal(labels['io.njit.course-checker.integration-run'], runId)
     assert.equal(labels['com.docker.compose.service'], service)
     assert.equal(labels['com.docker.compose.project.working_dir'], directory)
     assert.equal(labels['com.docker.compose.project.config_files'], files.join(','))
@@ -51,6 +55,7 @@ function inspectStack() {
   }
   const [storage] = JSON.parse(docker('volume', 'inspect', volume))
   assert.equal(storage.Labels['com.docker.compose.project'], project)
+  assert.equal(storage.Labels['io.njit.course-checker.integration-run'], runId)
   assert.equal(storage.Options?.type, 'tmpfs')
   for (const setting of ['DB_HOST=db', 'DB_USER=root', 'DB_NAME=njit_course_checker',
     'DB_PASSWORD=integration-only-password', 'APP_ENV=development', `APP_ORIGIN=${origin}`]) {

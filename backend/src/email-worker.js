@@ -46,10 +46,37 @@ async function finish(execute, job, status, code, log) {
   if (result.affectedRows) log(`email_job_${status}`, { job_id: job.id, email_type: job.email_type, code });
 }
 
-async function processJob(execute, job, settings, signal, log) {
+async function sendWithLockChecks(execute, settings, message, signal, interval) {
+  const done = new AbortController();
+  // Capture both outcomes so a failure cannot become unhandled during a lock check.
+  const delivery = (async () => {
+    try { return { outcome: await settings.mailer.send(message) }; }
+    catch (error) { return { error }; }
+  })().finally(() => done.abort());
+  if (settings.health) {
+    const wait = AbortSignal.any([done.signal, signal]);
+    while (!wait.aborted) {
+      try { await delay(interval, undefined, { signal: wait }); }
+      catch (error) { if (error.name !== 'AbortError') throw error; }
+      if (wait.aborted) break;
+      try {
+        await requireLock(execute, settings.lockName);
+        settings.health.progress();
+      } catch (error) {
+        settings.health.stop();
+        // Let the existing SMTP attempt settle before leaving its persisted state for recovery.
+        await delivery;
+        throw error;
+      }
+    }
+  }
+  return delivery;
+}
+
+async function processJob(execute, job, settings, signal, log, pollMs) {
   if (job.expired) return finish(execute, job, 'cancelled', 'EXPIRED', log);
   if (job.attempt_count >= maxAttempts) return finish(execute, job, 'failed', 'ATTEMPTS_EXHAUSTED', log);
-  const { message, cancellation, failure } = await prepareMessage(execute, job, settings);
+  const { message: prepared, cancellation, failure } = await prepareMessage(execute, job, settings);
   if (signal.aborted) return;
   if (cancellation) return finish(execute, job, 'cancelled', cancellation, log);
   if (failure) return finish(execute, job, 'failed', failure, log);
@@ -66,9 +93,16 @@ async function processJob(execute, job, settings, signal, log) {
   if (!state.owned) throw lockLost;
   if (!state.sendable || signal.aborted) return;
 
-  let outcome;
-  let error;
-  try { outcome = await settings.mailer.send(message); } catch (failure) { error = failure; }
+  let message = prepared;
+  if (job.email_type === 'course_availability') {
+    // Use a fresh snapshot of the watch, recipient, section and outbox row after reserving the attempt.
+    const current = await prepareMessage(execute, job, settings);
+    if (signal.aborted) return;
+    if (current.cancellation) return finish(execute, job, 'cancelled', current.cancellation, log);
+    if (current.failure) return finish(execute, job, 'failed', current.failure, log);
+    message = current.message;
+  }
+  const { outcome, error } = await sendWithLockChecks(execute, settings, message, signal, Math.min(pollMs, 5000));
   if (signal.aborted && signal.reason === lockLost) throw lockLost;
   await requireLock(execute, settings.lockName);
   settings.health?.observeSend(outcome, error);
@@ -91,7 +125,10 @@ async function runWorker(pool, settings, { signal, pollMs = 5000, sendIntervalMs
   let acquired = false;
   const lost = new AbortController();
   const stop = signal ? AbortSignal.any([lost.signal, signal]) : lost.signal;
-  const connectionLost = () => lost.abort(lockLost);
+  const connectionLost = () => {
+    settings.health?.stop();
+    lost.abort(lockLost);
+  };
   const execute = (sql, params = []) => connection.execute({ sql, timeout: 5000 }, params);
   try {
     connection = await pool.getConnection();
@@ -110,16 +147,17 @@ async function runWorker(pool, settings, { signal, pollMs = 5000, sendIntervalMs
     while (!stop.aborted) {
       await requireLock(execute, settings.lockName);
       if (stop.aborted) break;
+      settings.health?.progress();
       if (performance.now() >= nextCleanup) {
         await cleanup(execute, log);
         nextCleanup = performance.now() + 60000;
       }
-      if (!stop.aborted) await settings.health?.poll();
+      if (!stop.aborted) settings.health?.poll();
       const sendWaitMs = Math.ceil(nextSendAt - performance.now());
       if (settings.enabled && sendWaitMs <= 0 && !stop.aborted) {
         const job = await nextJob(execute);
         if (job && !stop.aborted) {
-          const attempted = await processJob(execute, job, settings, stop, log);
+          const attempted = await processJob(execute, job, settings, stop, log, pollMs);
           if (attempted) nextSendAt = performance.now() + sendIntervalMs;
           continue;
         }
@@ -158,14 +196,17 @@ async function main() {
   const controller = new AbortController();
   let deadline;
   let health;
+  const boundShutdown = () => {
+    deadline ??= setTimeout(() => {
+      logEvent('email_worker_shutdown_timeout');
+      process.exit(1);
+    }, 60000).unref();
+  };
   const shutdown = () => {
     if (controller.signal.aborted) return;
     logEvent('email_worker_shutdown_requested');
     health?.stop();
-    deadline = setTimeout(() => {
-      logEvent('email_worker_shutdown_timeout');
-      process.exit(1);
-    }, 60000).unref();
+    boundShutdown();
     controller.abort();
   };
   process.on('SIGTERM', shutdown);
@@ -199,6 +240,11 @@ async function main() {
     if (healthServer) await new Promise(resolve => healthServer.close(resolve));
     try { if (pool) await pool.end(); }
     catch { logEvent('email_worker_database_error', { code: 'DATABASE_CLOSE_FAILED' }); process.exitCode = 1; }
+    const pending = health?.pendingProbe();
+    if (pending) {
+      boundShutdown();
+      await pending;
+    }
     clearTimeout(deadline);
     process.off('SIGTERM', shutdown);
     process.off('SIGINT', shutdown);

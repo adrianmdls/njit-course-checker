@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState } from 'react'
-import { useNavigate } from 'react-router'
+import { Link, useLocation, useNavigate } from 'react-router'
 import { Eye, EyeOff, ShieldCheck, TriangleAlert, UserRound } from 'lucide-react'
 import { useAuth } from '../auth'
+import { verificationRequiredPath } from '../authNavigation'
 
 const emptyPasswords = { currentPassword: '', newPassword: '', confirmNewPassword: '' }
 const passwordFields = [
@@ -51,8 +52,9 @@ function cooldownFeedback(id, seconds) {
   )
 }
 
-export default function Account() {
+export default function Account({ deletionOnly = false }) {
   const { user, changePassword, deleteAccount } = useAuth()
+  const { state } = useLocation()
   const navigate = useNavigate()
   const [passwords, setPasswords] = useState(emptyPasswords)
   const [visiblePasswords, setVisiblePasswords] = useState({})
@@ -184,11 +186,11 @@ export default function Account() {
 
   return (
     <div className="account-settings mx-auto w-full max-w-[892px] px-4 py-6 sm:py-8">
-      <h1 className="text-center text-3xl font-bold sm:text-4xl">Account Settings</h1>
-      <p className="mt-2 text-center text-slate-700">Manage your account information and security preferences.</p>
+      <h1 className="text-center text-3xl font-bold sm:text-4xl">{deletionOnly ? 'Delete Account' : 'Account Settings'}</h1>
+      {!deletionOnly && <p className="mt-2 text-center text-slate-700">Manage your account information and security preferences.</p>}
 
       <div className="mt-6 space-y-4 sm:mt-8 sm:space-y-5">
-        <section aria-labelledby="account-profile-heading" className={`${card} border-slate-200 bg-white`}>
+        {!deletionOnly && <section aria-labelledby="account-profile-heading" className={`${card} border-slate-200 bg-white`}>
           <h2 id="account-profile-heading" className={`${cardHeading} border-slate-200`}>
             <UserRound size={26} aria-hidden="true" /> Profile Information
           </h2>
@@ -202,9 +204,9 @@ export default function Account() {
               <textarea id="account-email" value={user.email} readOnly rows={2} className={profileField} />
             </div>
           </div>
-        </section>
+        </section>}
 
-        <section aria-labelledby="account-security-heading" className={`${card} border-slate-200 bg-white`}>
+        {!deletionOnly && <section aria-labelledby="account-security-heading" className={`${card} border-slate-200 bg-white`}>
           <h2 id="account-security-heading" className={`${cardHeading} border-slate-200`}>
             <ShieldCheck size={26} aria-hidden="true" /> Security
           </h2>
@@ -247,15 +249,15 @@ export default function Account() {
               </button>
             </div>
           </form>
-        </section>
+        </section>}
 
-        <section aria-labelledby="account-danger-heading" className={`${card} border-red-200 bg-red-50`}>
-          <h2 id="account-danger-heading" className={`${cardHeading} border-red-200 text-njit`}>
+        <section aria-labelledby={deletionOnly ? undefined : 'account-danger-heading'} className={`${card} border-red-200 bg-red-50`}>
+          {!deletionOnly && <h2 id="account-danger-heading" className={`${cardHeading} border-red-200 text-njit`}>
             <TriangleAlert size={26} aria-hidden="true" /> Danger Zone
-          </h2>
-          <div className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          </h2>}
+          <div className={`${deletionOnly ? '' : 'mt-4 '}flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between`}>
             <div>
-              <h3 className="font-bold">Delete Account</h3>
+              {!deletionOnly && <h3 className="font-bold">Delete Account</h3>}
               <p className="text-slate-700">Permanently delete your account, watchlist, and notification preferences.</p>
             </div>
             <button ref={deleteTrigger} type="button" disabled={Boolean(pending)}
@@ -268,6 +270,9 @@ export default function Account() {
               className="action action-primary shrink-0 self-end sm:self-auto">Delete Account</button>
           </div>
         </section>
+        {deletionOnly && <Link to={verificationRequiredPath} state={state} className="action action-secondary">
+          Back to email verification
+        </Link>}
       </div>
 
       <dialog ref={dialog} aria-labelledby="delete-account-heading" aria-describedby="delete-account-description"

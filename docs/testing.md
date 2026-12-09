@@ -34,32 +34,12 @@ the serial backend command below. It includes the database-free checks.
 ## Backend Tests with MariaDB
 
 Run the backend suite serially because MariaDB advisory locks are shared
-across schemas. This command uses Docker, a temporary database with test-only
-credentials, and no published database port.
+across schemas. The test container shares loopback with a disposable MariaDB
+container on an internal network without a published port. The runner removes
+the test stack and its image.
 
 ```bash
-(
-  set -eu
-  docker build -t njit-backend-test backend
-  test_db=$(docker run -d --rm --network none --tmpfs /var/lib/mysql \
-    -e MARIADB_ROOT_PASSWORD=test-only-password \
-    -e MARIADB_DATABASE=njit_course_checker mariadb:lts)
-  trap 'docker rm -f "$test_db" >/dev/null 2>&1 || true' EXIT
-
-  attempts=0
-  until docker exec "$test_db" healthcheck.sh --connect --innodb_initialized; do
-    attempts=$((attempts + 1))
-    if [ "$attempts" -ge 90 ]; then exit 1; fi
-    sleep 1
-  done
-
-  docker run --rm --network "container:$test_db" \
-    -e TEST_DB_HOST=127.0.0.1 -e TEST_DB_PORT=3306 \
-    -e TEST_DB_PASSWORD=test-only-password \
-    -v "$PWD/backend/test:/app/test:ro" -v "$PWD/database:/database:ro" \
-    -v "$PWD/infrastructure/db-initializer:/infrastructure/db-initializer:ro" \
-    njit-backend-test sh -c 'node --test --test-concurrency=1 test/*.test.cjs'
-)
+python3 -B tests/integration/run_backend_suite.py
 ```
 
 ## Application Integration Tests
@@ -74,10 +54,23 @@ python3 -B tests/integration/test_pipeline.py
 The runner ignores the app's `.env` and uses
 [saved Banner fixtures](../tests/fixtures/banner-snapshots.json). It starts
 a separate Compose project with a temporary MariaDB database and loopback
-frontend port, then removes the project and its test data. It covers scheduled
-ingestion, omitted rows, rollback, the 5 MiB ingestion limit, search, watches,
-and Compose wiring, including Mailpit and SMTP configuration. The checker
-fixture uses the API with no direct database connection.
+frontend port. It covers scheduled ingestion, omitted rows, rollback, the
+5 MiB ingestion limit, search, watches, and Compose wiring, including Mailpit
+and SMTP configuration. The checker fixture uses the API with no direct
+database connection.
+
+The pipeline, database provisioning, and verification browser suites use
+unique Compose projects and image tags. Cleanup checks ownership before
+removing containers, networks, volumes, and locally built fixture images.
+It runs after successful tests and after setup errors. Pulled base images
+and Docker build cache remain available for later runs.
+
+Run the cleanup regression with Docker Compose and the `mariadb:lts` image
+available locally.
+
+```bash
+python3 -B tests/integration/test_docker_fixture.py
+```
 
 ## Browser Tests
 
@@ -102,6 +95,15 @@ RUN_BROWSER_TESTS=1 python3 -B tests/integration/test_pipeline.py \
   PipelineTests.test_disposable_authentication_browser_lifecycle
 ```
 
+## Production Compose Checker
+
+Run the production overlay with a disposable database and temporary certificates.
+This requires OpenSSL and Docker Compose with support for `interface_name`.
+
+```bash
+python3 -B tests/integration/test_production_compose.py
+```
+
 ## Email Tests
 
 Run the local database provisioning suite with Docker Compose and host Python 3.
@@ -124,8 +126,8 @@ python3 -B tests/integration/test_email_verification_browser.py
 
 The test uses its own [Compose override](../tests/integration/email-browser-compose.yaml),
 Mailpit, disposable accounts, and a temporary database. It covers
-the verification link, restricted access before confirmation, and delivery
-of a course notification.
+the verification link, restricted access before confirmation, the account
+deletion flow, and delivery of a course notification.
 
 ## Live MariaDB TLS
 
@@ -144,12 +146,32 @@ node --test backend/test/db-tls.test.cjs
 
 Without `TEST_DB_TLS_CA_FILE`, the live case skips.
 
+## AWS Release Controls
+
+The runtime script regression needs Bash and `jq`. It substitutes local
+fixtures for AWS and Terraform.
+
+```bash
+python3 -B tests/integration/test_runtime_image_preflight.py
+```
+
+With the AWS provider available locally, run configuration validation and
+the mocked plans from `infrastructure/terraform`. The mocked plans require
+Terraform 1.11 or newer and use no AWS credentials.
+
+```bash
+terraform validate
+terraform test -filter=tests/frontend-retention.tftest.hcl -filter=tests/worker-health.tftest.hcl
+```
+
 ## Full Test Suite
 
 1. Run the Python and frontend checks, including lint and build.
 2. Run the serial backend suite against disposable MariaDB. This step is
    required for the standalone backend tests for migrations, the initializer,
    and sessions.
-3. Run the pipeline once with Chrome. That run includes the ordinary pipeline.
+3. Run the cleanup regression and the pipeline once with Chrome. The Chrome
+   run includes the ordinary pipeline.
 4. Run the database provisioning and email verification browser tests.
 5. Run the live TLS test separately when the disposable fixture is available.
+6. Run the production Compose checker and AWS release control tests.

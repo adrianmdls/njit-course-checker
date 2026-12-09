@@ -1,6 +1,7 @@
 
 enable_runtime           = true
 enable_email             = true
+email_worker_health_path = "/health"
 frontend_image_tag       = "m3"
 backend_image_tag        = "m3-email"
 checker_image_tag        = "m3-checker"

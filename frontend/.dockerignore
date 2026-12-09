@@ -25,6 +25,7 @@ reports/
 # Environment and config files (sensitive)
 # =========================================
 *.env*
+**/.aws/
 !.env.production  # Allow production env file if needed
 *.log
  
@@ -57,6 +58,13 @@ Thumbs.db
 # =========================================
 Dockerfile
 .dockerignore
+**/checker-tls/
+**/*.key
+**/*.pem
+**/*.crt
+**/*.csr
+**/*.p12
+**/*.pfx
 docker-compose.yml
 docker-compose.override.yml
  

@@ -5,6 +5,7 @@ const { test } = require('node:test');
 const mysql = require('mysql2/promise');
 const createSync = require('../src/department-sync');
 const createWatchlist = require('../src/watchlist');
+const { runWorker } = require('../src/email-worker');
 
 const observation = (status, crn = '12345') => ({ course: 'CS 100', title: 'Intro', crn,
   section: '001', status, max_enrollment: 30, current_enrollment: 20 });
@@ -118,9 +119,11 @@ test('MariaDB course notification production, cancellation, and concurrency', {
     for (const [status, revision] of [['OPEN', '1'], ['CLOSED', '2'], ['OPEN', '3']]) {
       assert.equal(await ingest(status, revision, 1), sectionId);
       assert.equal(await ingest(status, revision, 0), sectionId);
-      const pending = (await jobs()).filter(job => JSON.parse(job.payload).status_revision === revision)
-        .sort((a, b) => a.user_id - b.user_id);
+      const all = await jobs();
+      const pending = all.filter(job => job.status === 'pending').sort((a, b) => a.user_id - b.user_id);
       assert.deepEqual(pending.map(job => job.user_id), [1, 2]);
+      assert.ok(all.filter(job => job.status !== 'pending').every(job =>
+        job.status === 'cancelled' && job.payload === null && job.finished_at && job.last_error_code === 'section_superseded'));
       for (const [index, name] of ['alice', 'bob'].entries()) {
         const job = pending[index];
         assert.equal(job.status, 'pending');
@@ -141,6 +144,7 @@ test('MariaDB course notification production, cancellation, and concurrency', {
     const originalJobs = await jobs();
     assert.equal((await sync(pool, [])).body.status_changes, 0);
     assert.deepEqual(await readSection(), before);
+    assert.deepEqual(await jobs(), originalJobs);
     await ingest('CANCELLED', '4', 1);
     await ingest('CLOSED', '5', 1);
     for (const [status, revision] of [['CLOSED', '6'], ['OPEN', '7']]) {
@@ -153,7 +157,15 @@ test('MariaDB course notification production, cancellation, and concurrency', {
     await pool.execute('INSERT INTO Watchlists (user_id, section_id, notifications_enabled) VALUES (1, ?, TRUE)', [legacy.insertId]);
     assert.equal((await sync(pool, [observation('OPEN', '23456')])).body.status_changes, 1);
     assert.equal((await readSection('23456')).revision, '1');
-    assert.deepEqual(await jobs(), originalJobs);
+    const after = await jobs();
+    assert.deepEqual(after.map(job => job.id), originalJobs.map(job => job.id));
+    for (const [index, job] of after.entries()) {
+      if (originalJobs[index].status === 'pending') {
+        assert.equal(job.status, 'cancelled');
+        assert.equal(job.payload, null);
+        assert.equal(job.last_error_code, 'section_superseded');
+      } else assert.deepEqual(job, originalJobs[index]);
+    }
   });
 
   await t.test('deduplication preserves an existing job and unrelated duplicate errors roll back the snapshot', async () => {
@@ -190,12 +202,12 @@ test('MariaDB course notification production, cancellation, and concurrency', {
     const verification = await insertMarkerJob(1, 'verification', randomBytes(32), { nonce: 'fixture' });
     assert.equal((await patch(1, sectionId, false)).statusCode, 200);
     const beforeEnable = await jobs();
-    const cancelled = beforeEnable.filter(job => job.user_id === 1 && job.status === 'cancelled');
-    assert.equal(cancelled.length, 4);
+    const cancelled = beforeEnable.filter(job => job.user_id === 1 && job.last_error_code === 'notifications_disabled');
+    assert.equal(cancelled.length, 1);
     assert.ok(cancelled.every(job => job.finished_at && job.payload === null && job.last_error_code === 'notifications_disabled'));
     for (const id of [unrelated, verification]) assert.equal(beforeEnable.find(job => job.id === id).status, 'pending');
     assert.equal(beforeEnable.filter(job => job.status === 'accepted').length, 1);
-    assert.equal(beforeEnable.filter(job => job.user_id === 2 && job.status === 'pending').length, 5);
+    assert.equal(beforeEnable.filter(job => job.user_id === 2 && job.status === 'pending').length, 1);
 
     assert.equal((await patch(1, sectionId, true)).statusCode, 200);
     assert.deepEqual(await jobs(), beforeEnable);
@@ -273,6 +285,98 @@ test('MariaDB course notification production, cancellation, and concurrency', {
     await ingest('CLOSED', '12', 1);
     const [job] = (await jobs()).filter(job => job.user_id === 4);
     assert.deepEqual(job.dedupe_key, dedupe(sectionId, '12', 14));
+  });
+
+  await t.test('superseding a section uses the user index and leaves other jobs unchanged', async () => {
+    const crn = '56789';
+    const otherCrn = '56790';
+    assert.equal((await sync(pool, [observation('CLOSED', crn), observation('CLOSED', otherCrn)])).statusCode, 200);
+    const { id } = await readSection(crn);
+    const { id: otherSection } = await readSection(otherCrn);
+    const [watch] = await pool.execute('INSERT INTO Watchlists (user_id, section_id, notifications_enabled) VALUES (2, ?, TRUE)', [id]);
+    await pool.execute('INSERT INTO Watchlists (user_id, section_id, notifications_enabled) VALUES (2, ?, TRUE)', [otherSection]);
+    await sync(pool, [observation('OPEN', crn), observation('OPEN', otherCrn)]);
+    const payload = { watchlist_id: watch.insertId, section_id: id, status_revision: '1' };
+    const verification = await insertMarkerJob(2, 'verification', randomBytes(32), payload);
+    const otherUser = await insertMarkerJob(3, 'course_availability', randomBytes(32), payload);
+    const future = await insertMarkerJob(2, 'course_availability', randomBytes(32), { ...payload, status_revision: '3' });
+    const mismatchedSection = await insertMarkerJob(2, 'course_availability', randomBytes(32), { ...payload, section_id: otherSection });
+    const before = await jobs();
+    let plans = 0;
+    const explained = { async getConnection() {
+      const connection = await pool.getConnection();
+      const execute = connection.execute.bind(connection);
+      connection.execute = async (sql, params) => {
+        if (sql.includes("'section_superseded'")) {
+          const [[plan]] = await execute(`EXPLAIN ${sql}`, params);
+          assert.equal(plan.key, 'idx_email_outbox_user');
+          plans++;
+        }
+        return execute(sql, params);
+      };
+      return connection;
+    } };
+    assert.equal((await sync(explained, [observation('CANCELLED', crn)])).statusCode, 200);
+    assert.equal(plans, 1);
+    const after = await jobs();
+    const staleKey = dedupe(id, '1', watch.insertId);
+    const stale = after.find(job => job.dedupe_key.equals(staleKey));
+    assert.deepEqual([stale.status, stale.payload, stale.last_error_code], ['cancelled', null, 'section_superseded']);
+    assert.deepEqual(after.filter(job => !job.dedupe_key.equals(staleKey)),
+      before.filter(job => !job.dedupe_key.equals(staleKey)));
+    for (const kept of [verification, otherUser, future, mismatchedSection]) {
+      assert.equal(after.find(job => job.id === kept).status, 'pending');
+    }
+  });
+
+  await t.test('ingestion can supersede a job reserved by the worker before SMTP starts', async () => {
+    const crn = '56791';
+    await sync(pool, [observation('CLOSED', crn)]);
+    const { id } = await readSection(crn);
+    const [watch] = await pool.execute('INSERT INTO Watchlists (user_id, section_id, notifications_enabled) VALUES (2, ?, TRUE)', [id]);
+    await sync(pool, [observation('OPEN', crn)]);
+    const key = dedupe(id, '1', watch.insertId);
+    await pool.execute("UPDATE EmailOutbox SET available_at = '2000-01-01' WHERE dedupe_key = ?", [key]);
+    const reserved = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const checked = Promise.withResolvers();
+    const workerPool = { async getConnection() {
+      const connection = await pool.getConnection();
+      const execute = connection.execute.bind(connection);
+      let checkingReservedJob = false;
+      connection.execute = async (query, params) => {
+        const result = await execute(query, params);
+        if (query.sql.includes('AS sendable')) {
+          assert.equal(result[0][0].sendable, 1);
+          reserved.resolve();
+          await release.promise;
+          checkingReservedJob = true;
+        } else if (checkingReservedJob && query.sql.includes('FROM Watchlists w INNER JOIN Users')) {
+          checked.resolve(result[0]);
+        }
+        return result;
+      };
+      return connection;
+    } };
+    const controller = new AbortController();
+    let sends = 0;
+    const processing = runWorker(workerPool,
+      { enabled: true, origin: 'https://fixture.invalid', lockName: `njit:email-worker:${database}`,
+        mailer: { async send() { sends++; return { status: 'accepted' }; } } },
+      { signal: controller.signal, log() {} });
+    try {
+      const earlyExit = processing.then(() => assert.fail('Worker stopped before the final read'));
+      await Promise.race([reserved.promise, earlyExit]);
+      assert.equal((await sync(pool, [observation('CANCELLED', crn)])).statusCode, 200);
+      release.resolve();
+      assert.deepEqual(await Promise.race([checked.promise, earlyExit]), []);
+    } finally {
+      controller.abort();
+      release.resolve();
+      await processing;
+    }
+    const stale = (await jobs()).find(job => job.dedupe_key.equals(key));
+    assert.deepEqual([stale.status, stale.last_error_code, sends], ['cancelled', 'section_superseded', 0]);
   });
 
   await t.test('concurrent first observations by different departments preserve the winning CRN owner', async () => {

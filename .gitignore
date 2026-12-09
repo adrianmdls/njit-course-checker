@@ -22,10 +22,21 @@ dist/
 
 # Environment variables / secrets
 .env
+.env.*
+!.env.example
+.aws/
+checker-tls/
+*.key
+*.pem
+*.crt
+*.csr
+*.p12
+*.pfx
 
 # Runtime data
 data/*
 !data/.gitkeep
+*.log
 
 # IDE / editor files
 .vscode/
@@ -40,6 +51,7 @@ backups/
 *.tfstate
 *.tfstate.*
 *.tfplan
+*.tfplan.*
 *.tfvars
 *.tfvars.json
 crash.log

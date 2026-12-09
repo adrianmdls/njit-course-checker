@@ -101,7 +101,7 @@ class ParserTests(unittest.TestCase):
         self.assertNotIn('PRIVATE', str(caught.exception))
 
     def test_allowlist_matches_reviewed_offline_evidence(self):
-        evidence = json.loads((ROOT / 'docs/department-verification.json').read_text())
+        evidence = json.loads((ROOT / 'tests/fixtures/department-verification.json').read_text())
         codes = json.loads((ROOT / 'src/departments.json').read_text())
         sources = evidence['catalog_sources'] + evidence['supplemental_sources']
         self.assertEqual(codes, sorted({code for source in sources for code in source['codes']}))

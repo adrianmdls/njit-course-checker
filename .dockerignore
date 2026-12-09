@@ -6,6 +6,15 @@
 **/.env
 **/.env.*
 !.env.example
+**/.aws/
+
+**/checker-tls/
+**/*.key
+**/*.pem
+**/*.crt
+**/*.csr
+**/*.p12
+**/*.pfx
 
 **/.venv/
 venv/
@@ -34,5 +43,7 @@ backups/
 **/.terraform/
 **/*.tfstate
 **/*.tfstate.*
+**/*.tfplan
+**/*.tfplan.*
 **/*.tfvars
 **/*.tfvars.json

@@ -1,6 +1,14 @@
 node_modules
 .env
 .env.*
+**/.aws/
 *.log
 .git
+**/checker-tls/
+**/*.key
+**/*.pem
+**/*.crt
+**/*.csr
+**/*.p12
+**/*.pfx
 README.md

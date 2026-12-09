@@ -20,7 +20,7 @@ services:
       retries: 60
 
   backend:
-    image: njit-banner-integration-backend
+    image: ${COMPOSE_PROJECT_NAME}-backend
     build: ../../backend
     environment:
       APP_ENV: development
@@ -42,7 +42,7 @@ services:
       retries: 60
 
   frontend:
-    image: njit-banner-integration-frontend
+    image: ${COMPOSE_PROJECT_NAME}-frontend
     build: ../../frontend
     environment:
       API_SCHEME: http
@@ -60,7 +60,7 @@ services:
 
   checker-test:
     profiles: [tools]
-    image: njit-banner-integration-checker
+    image: ${COMPOSE_PROJECT_NAME}-checker
     build: ../..
     working_dir: /workspace
     command: [python, -B, tests/integration/checker_probe.py]
@@ -85,7 +85,7 @@ services:
 
   email-test:
     profiles: [tools]
-    image: njit-banner-integration-backend
+    image: ${COMPOSE_PROJECT_NAME}-backend
     command: [node, test/email-integration.cjs, capture]
     environment:
       APP_ENV: development
@@ -100,7 +100,7 @@ services:
 
   email-worker:
     profiles: [tools]
-    image: njit-banner-integration-backend
+    image: ${COMPOSE_PROJECT_NAME}-backend
     command: [node, src/email-worker.js]
     init: true
     environment: &worker-env
@@ -120,7 +120,7 @@ services:
 
   email-worker-test:
     profiles: [tools]
-    image: njit-banner-integration-backend
+    image: ${COMPOSE_PROJECT_NAME}-backend
     command: [node, test/email-worker-integration.cjs]
     environment:
       <<: *worker-env
