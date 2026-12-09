@@ -160,8 +160,10 @@ async function courseMessage(execute, job, payload, origin) {
     FROM Watchlists w INNER JOIN Users u ON u.id = w.user_id
     INNER JOIN Sections s ON s.id = w.section_id LEFT JOIN Courses c ON c.id = s.course_id
     WHERE w.id = ? AND w.user_id = ? AND w.section_id = ? AND w.notifications_enabled = TRUE
-      AND u.email_verified = TRUE AND s.is_active = TRUE AND s.status = ? AND s.status_revision = CAST(? AS UNSIGNED)`,
-  [watchlist_id, job.user_id, section_id, status, status_revision]);
+      AND u.email_verified = TRUE AND s.is_active = TRUE AND s.status = ? AND s.status_revision = CAST(? AS UNSIGNED)
+      AND EXISTS (SELECT 1 FROM EmailOutbox j WHERE j.id = CAST(? AS UNSIGNED) AND j.user_id = w.user_id
+        AND j.email_type = 'course_availability' AND j.status = 'pending' AND j.expires_at > UTC_TIMESTAMP(6))`,
+  [watchlist_id, job.user_id, section_id, status, status_revision, job.id]);
   if (!section || createHash('sha256').update(section.email).digest('hex') !== recipient_email_sha256) {
     return { cancellation: 'COURSE_NOTIFICATION_INELIGIBLE' };
   }

@@ -76,7 +76,7 @@ async function sendWithLockChecks(execute, settings, message, signal, interval) 
 async function processJob(execute, job, settings, signal, log, pollMs) {
   if (job.expired) return finish(execute, job, 'cancelled', 'EXPIRED', log);
   if (job.attempt_count >= maxAttempts) return finish(execute, job, 'failed', 'ATTEMPTS_EXHAUSTED', log);
-  const { message, cancellation, failure } = await prepareMessage(execute, job, settings);
+  const { message: prepared, cancellation, failure } = await prepareMessage(execute, job, settings);
   if (signal.aborted) return;
   if (cancellation) return finish(execute, job, 'cancelled', cancellation, log);
   if (failure) return finish(execute, job, 'failed', failure, log);
@@ -93,6 +93,15 @@ async function processJob(execute, job, settings, signal, log, pollMs) {
   if (!state.owned) throw lockLost;
   if (!state.sendable || signal.aborted) return;
 
+  let message = prepared;
+  if (job.email_type === 'course_availability') {
+    // Use a fresh snapshot of the watch, recipient, section and outbox row after reserving the attempt.
+    const current = await prepareMessage(execute, job, settings);
+    if (signal.aborted) return;
+    if (current.cancellation) return finish(execute, job, 'cancelled', current.cancellation, log);
+    if (current.failure) return finish(execute, job, 'failed', current.failure, log);
+    message = current.message;
+  }
   const { outcome, error } = await sendWithLockChecks(execute, settings, message, signal, Math.min(pollMs, 5000));
   if (signal.aborted && signal.reason === lockLost) throw lockLost;
   await requireLock(execute, settings.lockName);

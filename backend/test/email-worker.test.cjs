@@ -312,6 +312,40 @@ test('MariaDB worker eligibility, lifecycle, and terminal outcomes', {
     await assertTerminal(id, 'accepted', null, 2);
   });
 
+  await t.test('the final snapshot cancels course jobs made ineligible after reservation', async () => {
+    const scenarios = [
+      ['UPDATE Watchlists SET notifications_enabled = FALSE WHERE id = 1',
+        'UPDATE Watchlists SET notifications_enabled = TRUE WHERE id = 1'],
+      ['DELETE FROM Watchlists WHERE id = 1',
+        'INSERT INTO Watchlists (id, user_id, section_id, notifications_enabled) VALUES (1, 1, 1, TRUE)'],
+      ['UPDATE Sections SET status_revision = 2 WHERE id = 1', 'UPDATE Sections SET status_revision = 1 WHERE id = 1'],
+      ["UPDATE Users SET email = 'changed@example.invalid' WHERE id = 1", 'UPDATE Users SET email = ? WHERE id = 1'],
+    ];
+    for (const [change, restore] of scenarios) {
+      const id = await enqueueCourse();
+      const databasePool = { async getConnection() {
+        const connection = await pool.getConnection();
+        const execute = connection.execute.bind(connection);
+        connection.execute = async (query, params) => {
+          const result = await execute(query, params);
+          if (query.sql.includes('AS sendable')) {
+            assert.equal(result[0][0].sendable, 1);
+            await pool.execute(change);
+          }
+          return result;
+        };
+        return connection;
+      } };
+      let sent = false;
+      try {
+        await runUntil(async () => (await getJob(id)).status !== 'pending',
+          { databasePool, sender: { async send() { sent = true; return accepted; } } });
+        await assertTerminal(id, 'cancelled', 'COURSE_NOTIFICATION_INELIGIBLE', 1);
+        assert.equal(sent, false, change);
+      } finally { await pool.execute(restore, restore.includes('?') ? [recipient] : []); }
+    }
+  });
+
   await t.test('a missing advisory lock aborts immediately before SMTP', async () => {
     const id = await enqueueCourse();
     const databasePool = { async getConnection() {
