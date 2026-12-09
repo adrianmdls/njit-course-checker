@@ -25,6 +25,7 @@ reports/
 # Environment and config files (sensitive)
 # =========================================
 *.env*
+**/.aws/
 !.env.production  # Allow production env file if needed
 *.log
  

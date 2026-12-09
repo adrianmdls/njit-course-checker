@@ -1,6 +1,7 @@
 node_modules
 .env
 .env.*
+**/.aws/
 *.log
 .git
 **/checker-tls/
