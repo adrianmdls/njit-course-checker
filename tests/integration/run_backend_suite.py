@@ -28,7 +28,9 @@ def main():
                 "suite": {
                     "profiles": ["tools"],
                     "build": str(ROOT / "backend"),
-                    "environment": {"TEST_DB_HOST": "db", "TEST_DB_PORT": "3306", "TEST_DB_PASSWORD": PASSWORD},
+                    # Several backend tests connect explicitly over loopback.
+                    "network_mode": "service:db",
+                    "environment": {"TEST_DB_HOST": "127.0.0.1", "TEST_DB_PORT": "3306", "TEST_DB_PASSWORD": PASSWORD},
                     "volumes": [
                         f"{ROOT / 'backend/test'}:/app/test:ro",
                         f"{ROOT / 'database'}:/database:ro",

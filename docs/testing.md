@@ -34,8 +34,9 @@ the serial backend command below. It includes the database-free checks.
 ## Backend Tests with MariaDB
 
 Run the backend suite serially because MariaDB advisory locks are shared
-across schemas. The runner uses a disposable Compose project and an internal
-network without a published port. It removes the test stack and its image.
+across schemas. The test container shares loopback with a disposable MariaDB
+container on an internal network without a published port. The runner removes
+the test stack and its image.
 
 ```bash
 python3 -B tests/integration/run_backend_suite.py
