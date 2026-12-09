@@ -1,336 +1,301 @@
 # Operations
 
-This document covers normal use of the Dockerized NJIT Course Availability Checker.
-
-## Configure Courses
-
-Edit `courses.json` before starting the container.
-
-```json
-{
-  "term": "202690",
-  "courses": {
-    "94353": "IT 610-101",
-    "91923": "CS 288-005"
-  }
-}
-```
-
-- `term` is the NJIT Banner term code.
-- Each key is a CRN.
-- Each value is a readable course label.
-- The first word of the label must match the Banner subject, such as `IT` or `CS`.
-
-The checker reloads this file every cycle, so course changes do not require rebuilding the image.
-
-#### Banner Term Codes
-
-The NJIT Banner term codes used by this project follow this pattern: the first four digits represent the year, and the final two digits represent the term.
-
-| Code | Term |
-|---|---|
-| `10` | Spring |
-| `50` | Summer |
-| `90` | Fall |
-| `95` | Winter |
-
-Examples:
-
-- `202610` = Spring 2026
-- `202650` = Summer 2026
-- `202690` = Fall 2026
-- `202695` = Winter 2026-2027
-
-## Configure Environment Variables
-
-Runtime settings are configured using a `.env` file in the project root.
-
-Copy the example configuration:
-
-```bash
-cp .env.example .env
-```
-
-The file contains:
-
-```dotenv
-CHECK_INTERVAL=600
-DISCORD_WEBHOOK_URL=
-```
-
-| Variable | Description | Default |
-|---|---|---|
-| `CHECK_INTERVAL` | Seconds between automated checks | `600` |
-| `DISCORD_WEBHOOK_URL` | Optional Discord webhook URL for availability notifications | Empty (disabled) |
-
-`CHECK_INTERVAL` must be a positive integer.
-
-`DISCORD_WEBHOOK_URL` is optional. Leaving it empty disables Discord notifications without affecting the checker.
-
-The `.env` file is excluded from Git using `.gitignore` to prevent accidentally committing the webhook URL.
-
-## Persistent Data
-
-Runtime data is stored in the local `data/` directory.
-
-```text
-data/
-├── state.json
-├── checker.log
-└── notification.log
-```
-
-The directory is bind-mounted into the container so state and logs remain available if the container is stopped, removed, or recreated.
-
-If the directory does not exist yet, create it with:
-
-```bash
-mkdir -p data
-```
+Run the Compose commands from the project root after setting up
+[`.env`](../README.md#quick-start). Keep the same Compose project name in every
+mode. If you use `-p`, include it on each command. Leave `COMPOSE_FILE` and
+`COMPOSE_PROFILES` unset when following these examples.
 
 ## Build and Start
 
-From the project root:
+Set `EMAIL_ENABLED=false` to run the app without email verification or delivery.
 
 ```bash
-docker compose up -d --build
+docker compose up -d --build --wait
 ```
 
-This command:
+Open <http://localhost:8080>. Use `localhost` so the browser origin matches
+`APP_ORIGIN`. Express and the checker use service names on the Compose network.
 
-- builds the custom Docker image
-- creates the container
-- starts the checker in the background
-- applies the configured restart policy
-- mounts `courses.json` and `data/`
-- passes configured environment variables into the container
+## Production Compose
 
-The checker runs immediately when the container starts.
-
-After each cycle, it waits for `CHECK_INTERVAL` seconds before checking again. The default interval is 600 seconds.
-
-## View Container Output
-
-To follow the live console output:
+Use a Docker Engine and Compose release that supports
+[`interface_name`](https://docs.docker.com/reference/compose-file/container-spec/#interface_name).
+Set `APP_ORIGIN` to the exact HTTPS browser origin. Terminate browser TLS at a
+trusted reverse proxy in front of the loopback-only Nginx port. Use the
+production overlay for startup and subsequent Compose commands.
 
 ```bash
-docker compose logs -f
+docker compose -f compose.yaml -f compose.production.yaml up -d --build --wait
 ```
 
-Alternatively, run the same command directly with Docker:
+Provision a CA and a server certificate signed by that CA. The leaf certificate
+must include `DNS:checker-api` in its subject alternative names and be valid for
+TLS server authentication. Set `CHECKER_TLS_CERT_FILE` to the leaf plus any
+intermediates, `CHECKER_TLS_KEY_FILE` to its unencrypted private key, and
+`CHECKER_TLS_CA_FILE` to the trust bundle. Use absolute host paths outside the
+build contexts. Keep the signing key offline and give the backend container's
+`node` user (UID 1000) read access to the server key without making it
+world-readable. The checker receives only the CA bundle.
+
+Monitor certificate expiration and renew before the leaf or any required CA
+expires. Replace the host files and recreate backend and checker to reload the
+mounts and listener. When changing CAs, first distribute a bundle containing both
+CAs, then deploy the new server chain. Retire the old CA after testing the new
+chain. Verify successful checker requests and confirm that the browser proxy
+returns 404 for the checker routes after recreation.
+
+The checker uses an isolated network for the TLS connection and a separate
+bridge for Banner access with normal certificate trust. Use
+`compose.smtp.yaml` and the `email` profile for production email delivery.
+
+## Email Setup
+
+Set `EMAIL_ENABLED=true` and generate two separate values with
+`openssl rand -hex 32`. Use them for `EMAIL_TOKEN_ENCRYPTION_KEY` and
+`EMAIL_WORKER_DB_PASSWORD`. Keep the key stable for pending verification jobs.
+If the worker account already exists, keep its database password.
+
+MariaDB creates the worker account on a fresh volume when a worker password
+is set. For a volume that already exists, follow
+[Set Up the Local Email Account](../backend/README.md#set-up-the-local-email-account)
+before starting the worker. Existing unverified users can sign in and request
+a verification link.
+
+### Mailpit
+
+Keep `APP_ENV=development` and the Mailpit settings from `.env.example`.
+Mailpit accepts mail at `mailpit:1025` on the internal network.
 
 ```bash
-docker logs njit-course-checker -f
+docker compose --profile email --profile mailpit up -d --build --wait
 ```
 
-The output shows the cycle summary, course information, errors, and status-change events.
+Register a disposable account and open <http://127.0.0.1:8025> for its
+verification link. Mailpit captures messages locally. Its inbox is temporary.
 
-Press `Ctrl+C` to stop following the logs. This does not stop the container.
+### External SMTP
 
-## Persistent Logs
-
-Automated checker activity and errors are stored in:
-
-```text
-data/checker.log
-```
-
-Course status-change events are stored separately in:
-
-```text
-data/notification.log
-```
-
-The checker records both:
-
-- `CLOSED → OPEN`
-- `OPEN → CLOSED`
-
-The first successful check establishes the baseline and does not create a status-change event.
-
-## Discord Webhook Notifications
-
-The checker supports optional Discord webhook notifications when a course changes availability.
-
-### Enable Discord Notifications
-
-1. Open the desired Discord server.
-2. Navigate to **Server Settings → Integrations → Webhooks**.
-3. Create a webhook and select the notification channel.
-4. Copy the generated webhook URL.
-5. Add the URL to `.env`:
+Set the sender, host, port, TLS mode, and credentials in `.env`. For example,
+use these settings for Gmail with a dedicated sender and its app password.
 
 ```dotenv
-CHECK_INTERVAL=600
-DISCORD_WEBHOOK_URL=https://discord.com/api/webhooks/YOUR_WEBHOOK_ID/YOUR_TOKEN
+EMAIL_FROM=<sender address>
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587
+SMTP_TLS_MODE=starttls
+SMTP_USER=<sender address>
+SMTP_PASSWORD=<app password>
 ```
 
-Recreate the container to apply the updated configuration:
+For SES, use the regional SMTP endpoint and credentials and a sender covered
+by a verified identity. The SES sandbox restricts recipients to verified
+addresses and the mailbox simulator. Use `starttls` or `implicit` as required
+by your provider, with a DNS hostname. Use `none` only for development with
+no SMTP credentials. Set both credential fields or leave both empty.
 
 ```bash
-docker compose up -d
+docker compose -f compose.yaml -f compose.smtp.yaml --profile email up -d --build --wait
 ```
 
-### Notification Behavior
+The override gives the worker internet access. It does not filter traffic by
+SMTP destination or port. SMTP credentials stay with the worker. Keep `.env`
+private and use dummy values when sharing rendered Compose configuration.
 
-Discord notifications are sent when:
-
-- A course changes from `CLOSED → OPEN`.
-- A course changes from `OPEN → CLOSED`.
-
-Example notification:
-
-```text
-IT 610-101 | CRN 94353 | OPENED | 1 seat remaining
-```
-
-Notifications are not sent during the initial baseline check or when a course's availability status remains unchanged.
-
-Discord notifications are separate from local logging. Availability changes are recorded in `notification.log` regardless of whether Discord is enabled.
-
-If Discord is unavailable or a webhook request fails, the checker logs a warning and continues operating.
-
-### Disable Discord Notifications
-
-To disable Discord notifications, leave the webhook URL empty:
-
-```dotenv
-DISCORD_WEBHOOK_URL=
-```
-
-Then recreate the container:
+To test SMTP without sending mail or processing jobs, run:
 
 ```bash
-docker compose up -d
+docker compose -f compose.yaml -f compose.smtp.yaml --profile email \
+  run --rm --no-deps --build -T email-worker node -e '
+    Promise.resolve().then(() => require("./src/email")().verify())
+      .then(({ status }) => {
+        console.log(status);
+        if (status !== "verified") process.exitCode = 1;
+      })
+      .catch(error => {
+        console.error(error.code ?? "EMAIL_CONFIGURATION_ERROR");
+        process.exitCode = 1;
+      });'
 ```
-
-The checker continues monitoring courses and recording status changes locally.
-
-### Test the Webhook
-
-To send a test message without waiting for a course availability change, run:
-
-```bash
-docker exec -w /app/src njit-course-checker \
-  python3 -c 'from discord_notify import send_discord_notification; print(send_discord_notification("NJIT Course Checker: Test notification"))'
-```
-
-The command returns `True` if the webhook request succeeds or `False` if the webhook is disabled or the request fails.
-
-The `/app/src` path assumes the container stores Python source files there. Adjust it if the Dockerfile uses a different directory.
-
-The test does not modify `state.json` or create an availability-change event.
-
-## State
-
-The latest successful course state is stored in:
-
-```text
-data/state.json
-```
-
-Failed checks do not overwrite the previous successful state.
-
-If the configured term changes, state from the previous term is not used for availability comparisons. The new term's state is saved after a successful course check.
-
-## Manual Check
-
-Run a one-time check inside the running container:
-
-```bash
-docker compose exec checker manual_check
-```
-
-Alternatively, run the same command directly with Docker:
-
-```bash
-docker exec njit-course-checker manual_check
-```
-
-The manual check:
-
-- checks every course in `courses.json`
-- prints the current results
-- exits after one run
-- does not modify `state.json`
-- does not write to `checker.log`
-- does not write to `notification.log`
-- does not send Discord notifications
-- does not create availability-change events
-
-## Change the Check Interval
-
-The check interval is configured using `CHECK_INTERVAL` in `.env`.
-
-For example:
-
-```dotenv
-CHECK_INTERVAL=300
-DISCORD_WEBHOOK_URL=
-```
-
-`CHECK_INTERVAL` must be a positive integer representing seconds.
-
-Examples:
-
-- `300` = 5 minutes
-- `600` = 10 minutes
-- `1800` = 30 minutes
-
-After changing `.env`, recreate the container:
-
-```bash
-docker compose up -d
-```
-
-Docker Compose will apply the updated configuration.
 
 ## Stop and Start
 
-Stop the container without removing it:
+To pause and resume the email-disabled stack:
 
 ```bash
 docker compose stop
-```
-
-Start it again:
-
-```bash
 docker compose start
 ```
 
-Restart it:
+For Mailpit or external SMTP, use the same files and profiles as startup.
+After editing `.env`, run the matching `up` command so Compose can recreate
+the affected services. A restart reuses the old environment.
 
-```bash
-docker compose restart
-```
-
-Because the container uses `restart: unless-stopped`, Docker will restart it after a Docker or host restart unless it was manually stopped.
-
-## Remove the Container
-
-Stop and remove the Compose-managed container:
+For email-disabled mode, remove the containers with:
 
 ```bash
 docker compose down
 ```
 
-The local `data/` directory is not removed, so saved state and logs remain available.
-
-## Rebuild After Code Changes
-
-After modifying application code or the Dockerfile, rebuild and recreate the container:
+For Mailpit, stop the worker first. Wait for it to finish before taking down
+the database and SMTP services.
 
 ```bash
-docker compose up -d --build
+docker compose --profile email --profile mailpit stop email-worker
+docker compose --profile email --profile mailpit down
 ```
 
-The mounted `data/` directory preserves the existing state and logs.
-
-## Check Container Status
-
-View the current Compose service status:
+For external SMTP, use:
 
 ```bash
-docker compose ps
+docker compose -f compose.yaml -f compose.smtp.yaml --profile email stop email-worker
+docker compose -f compose.yaml -f compose.smtp.yaml --profile email down
 ```
+
+The worker stops polling and gets up to 60 seconds to finish and close its
+database connections. Compose allows 65 seconds before forcing it to stop.
+
+### Switch Providers
+
+Stop the outgoing worker and review pending jobs before running the outgoing
+`down` command. Eligible pending jobs, including retries, can go out through
+the new provider. Use a fresh disposable database for a delivery smoke test.
+
+After shutdown, update `.env`, clear any conflicting shell overrides, and run
+the new mode's startup command. To return to Mailpit, restore
+`APP_ENV=development`, `EMAIL_FROM=course-checker@example.invalid`,
+`SMTP_HOST=mailpit`, `SMTP_PORT=1025`, and `SMTP_TLS_MODE=none`. Clear
+`SMTP_USER` and `SMTP_PASSWORD`. To turn email off, set `EMAIL_ENABLED=false`
+and start the base stack. If you want outbox cleanup to continue, keep the
+worker running with delivery disabled.
+
+If an older checkout started Mailpit with the base stack, use the Mailpit
+shutdown commands to remove it before switching.
+
+## Persistent Data
+
+MariaDB stores its data in the `mariadb_data` volume. The checker stores its
+logs and rotation cursor in `data/`. Plain `docker compose down` keeps both.
+**`docker compose down -v` deletes the database volume.**
+
+For database access, backups, and schema changes, see
+[Database and Migrations](../backend/README.md#database-and-migrations).
+
+## Check Health and Logs
+
+Use the flags for your mode with `docker compose ps -a` and
+`docker compose logs --tail=100`. Use service names such as `backend`, `db`,
+and `checker`.
+
+```bash
+curl -fsS http://localhost:8080/api/health
+curl --fail-with-body http://localhost:8080/api/ready
+tail -f data/checker.log
+```
+
+Use `/api/health` to check the database connection. Use `/api/ready` to check
+the main database reads, whether MariaDB is writable, and worker health when
+email is enabled. A schema or grant change can leave readiness green. Check
+the backend startup logs and use `SHOW CREATE TABLE` and `SHOW GRANTS` from
+an operator account when you suspect a mismatch. See
+[Database Startup and Readiness](../backend/README.md#database-startup-and-readiness).
+
+Check `data/checker.log` after a scheduled slot. Use `docker compose logs
+checker` if the checker stops before it can write that file.
+
+If the database is ready but email is unavailable, check the worker. These
+commands use Mailpit. For external SMTP, use its files and profile with the
+same `logs` and `exec` arguments.
+
+```bash
+docker compose --profile email --profile mailpit logs --tail=100 email-worker
+docker compose --profile email --profile mailpit exec -T email-worker node -e \
+  "Promise.all(['live', 'health'].map(p => fetch('http://127.0.0.1:3001/' + p).then(r => r.text()))).then(console.log)"
+```
+
+To check the outbox before switching providers or during an outage, run this
+with an account that can read `EmailOutbox`. Failed jobs remain until cleanup.
+
+```sql
+SELECT status, COUNT(*) AS total
+FROM EmailOutbox
+WHERE status IN ('pending', 'failed')
+GROUP BY status;
+```
+
+## Configure the Checker
+
+The Compose checker uses New York time. At `:00` and `:30` it takes the next
+subject from the [department list](../src/departments.json) and checks each
+configured term except pairs already on the watched schedule. At `:05`,
+`:15`, `:25`, `:35`, `:45`, and `:55` it checks watched pairs in the configured
+terms and department list. Multiple watches on one pair produce one check.
+Removing the last watch returns the pair to regular rotation.
+
+The two schedules take turns fetching, parsing, and saving results. Regular
+work has priority between watched requests. The checker rechecks watch
+membership before each fetch. `BANNER_REQUEST_DELAY` is the gap between the
+end of a Banner request, including a failed request, and the next request.
+The default and minimum are five seconds. A regular rotation takes about
+41 hours if no slots are missed. Slow work can run past a tick. Missed ticks
+are skipped.
+
+### Banner Term Codes
+
+Set `CHECKER_TERMS` to one or two distinct six-digit term strings in a JSON
+array. Pick the terms you want to monitor.
+
+```dotenv
+CHECKER_TERMS='["202690","202710"]'
+```
+
+| Suffix | Term | Example |
+|---|---|---|
+| `10` | Spring | `202710` |
+| `50` | Summer | `202750` |
+| `90` | Fall | `202690` |
+| `95` | Winter | `202695` |
+
+Run the matching `up` command to apply term changes to the checker and search
+dropdown. Old sections and watches stay in MariaDB. Reopen search after a sync
+if the new term has no departments yet.
+
+## If Data Stops Updating
+
+1. Check `docker compose ps` and `data/checker.log` for the subject, term,
+   and failed step.
+2. Check `CHECKER_API_URL` and `CHECKER_API_TOKEN`. Use an HTTP(S) backend base
+   URL without `/api` and the same nonblank bearer token on both services.
+   For connection errors, check DNS, routing, and TLS. For `401`, `403`, or
+   a message about unconfigured checker authentication, check the token and
+   endpoint access. For other `503` responses, check backend health and logs.
+3. If a watch is missing from priority checks, confirm its term is in
+   `CHECKER_TERMS` and its subject is on the department list. With no watches,
+   expect regular half-hour checks only.
+
+A regular slot advances the cursor after it handles its terms, including
+transient failures and skipped watched pairs. Invalid configuration or
+rejected API access stops both schedules and preserves the cursor. Fix the
+settings and recreate the checker. If a submission times out, Express may
+still save it. Check the recorded department sync and section last-seen times.
+See [Section Activity](development/application-behavior.md#section-activity).
+
+### Cursor and Lock Recovery
+
+`data/rotation.json` stores the next subject and last handled regular slot.
+If it is corrupt or unreadable, the container can show `Up` with scheduling
+halted. Look for `Scheduler halted` in the log.
+
+1. Stop the checker with `docker compose stop checker` using the current
+   mode's files and flags. Back up the cursor file and check its permissions.
+2. Restore a good backup if you have one. To rebuild it, set `next_subject`
+   to a code in `src/departments.json` and `last_slot` to a nonnegative Unix
+   timestamp divisible by 1800. Use a known handled slot, or `0` if unknown.
+   Using `0` can repeat some work.
+3. Save and validate the replacement JSON in a separate file in `data/`,
+   then rename it over `rotation.json`. Keep the backup. Run
+   `docker compose start checker` and check the next regular slot.
+
+Keep one checker running across hosts and data directories. If another
+checker is using the directory, stop the extra process. The OS releases its
+lock when it exits, even if `data/checker.lock` is still present. Do not
+delete the lock file while the checker is running.

@@ -1,0 +1,7 @@
+services:
+  email-worker:
+    networks: [email-egress]
+
+networks:
+  email-egress:
+    driver: bridge

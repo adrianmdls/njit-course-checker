@@ -22,12 +22,51 @@ dist/
 
 # Environment variables / secrets
 .env
+.env.*
+!.env.example
+.aws/
+checker-tls/
+*.key
+*.pem
+*.crt
+*.csr
+*.p12
+*.pfx
 
 # Runtime data
 data/*
 !data/.gitkeep
+*.log
 
 # IDE / editor files
 .vscode/
 .idea/
 tempCodeRunnerFile.py
+
+# Backup files
+backups/
+
+# Terraform local data, state, secrets, and crash logs
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfplan
+*.tfplan.*
+*.tfvars
+*.tfvars.json
+crash.log
+crash.*.log
+override.tf
+override.tf.json
+*_override.tf
+*_override.tf.json
+.terraformrc
+terraform.rc
+!**/.terraform.lock.hcl
+# Approved non-sensitive configurations
+!/infrastructure/terraform/runtime.tfvars
+!/infrastructure/terraform/idle.tfvars
+
+# Draw.io files
+*.drawio.bkp
+*.drawio.dtmp

@@ -1,0 +1,143 @@
+# Disposable test stack: loopback frontend only; no production volumes or .env.
+services:
+  db:
+    image: mariadb:lts
+    environment:
+      MARIADB_ROOT_PASSWORD: integration-only-password
+      MARIADB_DATABASE: njit_course_checker
+      EMAIL_WORKER_DB_PASSWORD: &worker-password cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc
+    tmpfs:
+      - /var/lib/mysql
+    volumes:
+      - ../../database/init/01-schema.sql:/docker-entrypoint-initdb.d/01-schema.sql:ro
+      - ../../database/init/02-email-worker.sh:/opt/njit/02-email-worker.sh:ro
+      - ../../database/email-worker-grants.sql:/opt/njit/email-worker-grants.sql:ro
+    networks: [database]
+    healthcheck:
+      test: [CMD, healthcheck.sh, --connect, --innodb_initialized]
+      interval: 1s
+      timeout: 5s
+      retries: 60
+
+  backend:
+    image: ${COMPOSE_PROJECT_NAME}-backend
+    build: ../../backend
+    environment:
+      APP_ENV: development
+      APP_ORIGIN: http://127.0.0.1:${INTEGRATION_HTTP_PORT:?Set a disposable frontend port}
+      SESSION_SECRET: integration-only-session-secret-0123456789
+      CHECKER_API_TOKEN: integration-only-checker-token
+      DB_HOST: db
+      DB_NAME: njit_course_checker
+      DB_USER: root
+      DB_PASSWORD: integration-only-password
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [api, database]
+    healthcheck:
+      test: [CMD, node, -e, "fetch('http://127.0.0.1:3000/api/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 1s
+      timeout: 5s
+      retries: 60
+
+  frontend:
+    image: ${COMPOSE_PROJECT_NAME}-frontend
+    build: ../../frontend
+    environment:
+      API_SCHEME: http
+    ports:
+      - "127.0.0.1:${INTEGRATION_HTTP_PORT}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    networks: [api, browser]
+    healthcheck:
+      test: [CMD, wget, -q, -O, /dev/null, http://127.0.0.1/api/health]
+      interval: 1s
+      timeout: 5s
+      retries: 60
+
+  checker-test:
+    profiles: [tools]
+    image: ${COMPOSE_PROJECT_NAME}-checker
+    build: ../..
+    working_dir: /workspace
+    command: [python, -B, tests/integration/checker_probe.py]
+    environment:
+      CHECKER_API_URL: http://backend:3000
+      CHECKER_API_TOKEN: integration-only-checker-token
+      PYTHONDONTWRITEBYTECODE: "1"
+      NO_PROXY: backend,localhost,127.0.0.1
+      APP_ORIGIN: http://127.0.0.1:${INTEGRATION_HTTP_PORT}
+    volumes:
+      - ../..:/workspace:ro
+    networks: [api]
+
+  mailpit:
+    image: axllent/mailpit:v1.34.0
+    networks: [email]
+    healthcheck:
+      test: [CMD, /mailpit, readyz]
+      interval: 1s
+      timeout: 5s
+      retries: 30
+
+  email-test:
+    profiles: [tools]
+    image: ${COMPOSE_PROJECT_NAME}-backend
+    command: [node, test/email-integration.cjs, capture]
+    environment:
+      APP_ENV: development
+      EMAIL_ENABLED: "true"
+      EMAIL_FROM: course-checker@example.invalid
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_TLS_MODE: none
+    volumes:
+      - ./email-integration.cjs:/app/test/email-integration.cjs:ro
+    networks: [email]
+
+  email-worker:
+    profiles: [tools]
+    image: ${COMPOSE_PROJECT_NAME}-backend
+    command: [node, src/email-worker.js]
+    init: true
+    environment: &worker-env
+      APP_ENV: development
+      APP_ORIGIN: http://localhost:8080
+      DB_HOST: db
+      DB_NAME: njit_course_checker
+      DB_USER: njit_email_worker
+      DB_PASSWORD: *worker-password
+      EMAIL_ENABLED: "true"
+      EMAIL_TOKEN_ENCRYPTION_KEY: bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+      EMAIL_FROM: course-checker@example.invalid
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_TLS_MODE: none
+    networks: [database, email]
+
+  email-worker-test:
+    profiles: [tools]
+    image: ${COMPOSE_PROJECT_NAME}-backend
+    command: [node, test/email-worker-integration.cjs]
+    environment:
+      <<: *worker-env
+      DB_USER: root
+      DB_PASSWORD: integration-only-password
+      EMAIL_WORKER_DB_PASSWORD: *worker-password
+    volumes:
+      - ./email-worker-integration.cjs:/app/test/email-worker-integration.cjs:ro
+    networks: [database, email]
+
+networks:
+  # Docker does not publish host ports for containers on internal networks only.
+  # Only Nginx joins this bridge; Express and MariaDB remain isolated.
+  browser: {}
+  api:
+    internal: true
+  database:
+    internal: true
+  email:
+    internal: true
