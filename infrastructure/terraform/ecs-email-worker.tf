@@ -56,7 +56,7 @@ resource "aws_ecs_task_definition" "email_worker" {
 
   container_definitions = jsonencode([{
     name        = "email-worker"
-    image       = "${aws_ecr_repository.backend.repository_url}:${var.backend_image_tag}"
+    image       = local.runtime_images.email_worker
     user        = "node"
     command     = ["node", "src/email-worker.js"]
     essential   = true

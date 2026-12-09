@@ -156,7 +156,7 @@ python3 -B tests/integration/test_runtime_image_preflight.py
 
 With the AWS provider available locally, run configuration validation and
 the mocked plans from `infrastructure/terraform`. The mocked plans require
-Terraform 1.7 or newer and use no AWS credentials.
+Terraform 1.11 or newer and use no AWS credentials.
 
 ```bash
 terraform validate

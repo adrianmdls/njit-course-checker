@@ -27,7 +27,7 @@ resource "aws_ecs_task_definition" "checker" {
 
   container_definitions = jsonencode([{
     name        = "checker"
-    image       = "${aws_ecr_repository.backend.repository_url}:${var.checker_image_tag}"
+    image       = local.runtime_images.checker
     essential   = true
     stopTimeout = 120
     environment = [

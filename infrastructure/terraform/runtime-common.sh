@@ -139,18 +139,15 @@ check_runtime_images() {
   local registry="$expected_account.dkr.ecr.$aws_region.amazonaws.com"
   local tagged_image='^([a-z0-9][a-z0-9._/-]*):([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})$'
 
-  # Use the task definitions on the saved plan, including unchanged services.
-  # Only ECS services start here. The one-shot initializer is omitted.
+  # Share the task definitions' image values without depending on the final
+  # container JSON, which can be unknown until CloudFront is deployed.
   images=$(tf show -json "$plan_file" | jq -er '
-    .planned_values.root_module.resources as $resources
-    | [$resources[] | select(.mode == "managed" and .type == "aws_ecs_service") | .address] as $services
-    | [$services[] | sub("^aws_ecs_service[.]"; "aws_ecs_task_definition.") as $task
-      | [$resources[] | select(.address == $task)]
-      | if length != 1 then error("Missing planned task definition for an ECS service.") else .[0] end
-      | (try (.values.container_definitions | fromjson) catch null)
-      | if type != "array" or length == 0 then error("Missing planned container definitions.") else .[] end
-      | if (.image | type) != "string" or (.image | length) == 0
-        then error("Missing planned container image.") else .image end]
+    .planned_values as $plan
+    | $plan.outputs.runtime_images.value as $images
+    | [$plan.root_module.resources[] | select(.mode == "managed" and .type == "aws_ecs_service") | .name] as $services
+    | if ($images | type) != "object" then error("Missing planned runtime image references.") else . end
+    | [$services[] as $service | $images[$service]
+      | if type != "string" or length == 0 then error("Missing planned ECS service image.") else . end]
     | unique
     | if length == 0 then error("No runtime images were found.") else .[] end
   ') || fail 'Unable to read the runtime images from the saved plan.'
@@ -165,7 +162,7 @@ check_runtime_images() {
       --image-ids "imageTag=$tag" --output json) || fail "Unable to verify ECR image $repository:$tag."
     digest=$(jq -er --arg account "$expected_account" --arg repository "$repository" --arg tag "$tag" '
       [.imageDetails[]? | select(.registryId == $account and .repositoryName == $repository
-        and (.imageTags | index($tag)) != null and (.imageStatus // "ACTIVE") == "ACTIVE")
+        and (.imageTags | type == "array" and index($tag) != null) and (.imageStatus // "ACTIVE") == "ACTIVE")
         | .imageDigest | select(type == "string" and test("^sha256:[a-f0-9]{64}$"))]
       | if length == 1 then .[0] else empty end
     ' <<< "$details") || fail "ECR image $repository:$tag is unavailable or its digest could not be verified."

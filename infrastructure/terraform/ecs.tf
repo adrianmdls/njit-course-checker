@@ -31,7 +31,7 @@ resource "aws_ecs_task_definition" "frontend" {
 
   container_definitions = jsonencode([{
     name      = "frontend"
-    image     = "${aws_ecr_repository.frontend.repository_url}:${var.frontend_image_tag}"
+    image     = local.runtime_images.frontend
     essential = true
     portMappings = [{
       containerPort = 80

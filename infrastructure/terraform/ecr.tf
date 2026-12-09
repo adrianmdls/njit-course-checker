@@ -1,3 +1,13 @@
+locals {
+  runtime_backend_image = local.backend_enabled ? "${aws_ecr_repository.backend.repository_url}:${var.backend_image_tag}" : null
+  runtime_images = {
+    frontend     = var.enable_runtime ? "${aws_ecr_repository.frontend.repository_url}:${var.frontend_image_tag}" : null
+    backend      = local.runtime_backend_image
+    checker      = local.checker_enabled ? "${aws_ecr_repository.backend.repository_url}:${var.checker_image_tag}" : null
+    email_worker = local.email_worker_enabled ? local.runtime_backend_image : null
+  }
+}
+
 resource "aws_ecr_repository" "frontend" {
   name                 = "${var.project_name}-frontend"
   image_tag_mutability = "IMMUTABLE"

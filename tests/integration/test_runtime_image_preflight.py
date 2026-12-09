@@ -54,7 +54,7 @@ else:
 """
 
 
-def saved_plan(runtime, *, use_foreign_registry=False, missing_definition=False):
+def saved_plan(runtime, *, use_foreign_registry=False, missing_image=False):
     resources = [{"mode": "managed", "address": "aws_db_instance.database", "values": {"arn": DB_ARN}}]
     suites = {
         "frontend": ("course-frontend", "frontend-release"),
@@ -62,16 +62,17 @@ def saved_plan(runtime, *, use_foreign_registry=False, missing_definition=False)
         "email_worker": ("course-backend", "backend-release"),
         "checker": ("course-backend", "checker-release"),
     }
+    images = {}
     if runtime:
         for name, (repository, tag) in suites.items():
-            resources.append({"mode": "managed", "type": "aws_ecs_service", "address": f"aws_ecs_service.{name}[0]"})
-            if name == "checker" and missing_definition:
-                continue
-            registry = "000000000000.dkr.ecr.us-east-1.amazonaws.com" if use_foreign_registry else REGISTRY
+            resources.append({"mode": "managed", "type": "aws_ecs_service", "name": name,
+                              "address": f"aws_ecs_service.{name}[0]"})
             resources.append({"mode": "managed", "type": "aws_ecs_task_definition",
-                              "address": f"aws_ecs_task_definition.{name}[0]", "values": {
-                                  "container_definitions": json.dumps([{"image": f"{registry}/{repository}:{tag}"}]),
-                              }})
+                              "address": f"aws_ecs_task_definition.{name}[0]", "values": {}})
+            # CloudFront values are unknown on restoration, including JSON that references them.
+            if name != "checker" or not missing_image:
+                registry = "000000000000.dkr.ecr.us-east-1.amazonaws.com" if use_foreign_registry else REGISTRY
+                images[name] = f"{registry}/{repository}:{tag}"
         resources.append({"mode": "managed", "type": "aws_ecs_task_definition",
                           "address": "aws_ecs_task_definition.db_initializer[0]", "values": {
                               "container_definitions": json.dumps([{"image": f"{REGISTRY}/course-backend:init-release"}]),
@@ -82,7 +83,8 @@ def saved_plan(runtime, *, use_foreign_registry=False, missing_definition=False)
             {"address": f"aws_ecs_service.{name}", "count_expression": {"references": ["var.enable_runtime"]}}
             for name in suites
         ]}},
-        "planned_values": {"root_module": {"resources": resources}},
+        "planned_values": {"root_module": {"resources": resources},
+                           "outputs": {"runtime_images": {"value": images}}},
         "variables": {"enable_runtime": {"value": runtime}, "enable_email": {"value": runtime}},
         "prior_state": {"values": {"root_module": {"resources": [
             {"address": "data.aws_caller_identity.current", "values": {"account_id": ACCOUNT}},
@@ -113,7 +115,7 @@ class RuntimeImagePreflightTests(unittest.TestCase):
             calls = [json.loads(line) for line in log.read_text().splitlines()]
         return result, calls
 
-    def test_checks_every_service_image_once_before_the_confirmation(self):
+    def test_checks_every_service_image_before_confirmation_when_task_json_is_unknown(self):
         result, calls = self.run_script(saved_plan(True))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("Cancelled.", result.stdout)
@@ -134,8 +136,8 @@ class RuntimeImagePreflightTests(unittest.TestCase):
                 self.assertNotIn("Type yes", result.stdout)
                 self.assertFalse(any("rds" in call or "apply" in call for call in calls))
 
-    def test_foreign_images_or_missing_task_definitions_fail_without_querying_ecr(self):
-        for plan in (saved_plan(True, use_foreign_registry=True), saved_plan(True, missing_definition=True)):
+    def test_foreign_or_missing_service_images_fail_without_querying_ecr(self):
+        for plan in (saved_plan(True, use_foreign_registry=True), saved_plan(True, missing_image=True)):
             result, calls = self.run_script(plan)
             self.assertNotEqual(result.returncode, 0, result.stdout)
             self.assertIn("planned", result.stderr)

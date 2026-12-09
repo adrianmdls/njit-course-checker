@@ -44,8 +44,10 @@ and [ECR pricing](https://aws.amazon.com/ecr/pricing/).
 ```
 
 Review the saved plan from `runtime.tfvars` and type `yes` to apply it.
-Before prompting, the script checks the image tags used by the saved ECS
-service definitions. The deployment profile needs `ecr:DescribeImages`.
+Before prompting, the script checks the image references in the saved plan.
+These references come from the same Terraform values as the ECS task
+definitions and are available even while the new CloudFront hostname is
+unknown. The deployment profile needs `ecr:DescribeImages`.
 An unavailable tag stops restoration before any RDS state change or Terraform
 apply. The one-shot initializer is checked separately when it is needed.
 

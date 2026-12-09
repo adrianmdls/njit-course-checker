@@ -46,3 +46,35 @@ run "invalid_worker_probe" {
 
   expect_failures = [var.email_worker_health_path]
 }
+
+run "runtime_images_known_before_cloudfront" {
+  command = plan
+
+  variables {
+    frontend_image_tag = "frontend-fixture"
+    checker_image_tag  = "checker-fixture"
+    checker_terms      = ["202710"]
+  }
+
+  override_resource {
+    target          = aws_ecr_repository.frontend
+    override_during = plan
+    values          = { repository_url = "123456789012.dkr.ecr.us-east-1.amazonaws.com/fixture-frontend" }
+  }
+
+  override_resource {
+    target          = aws_ecr_repository.backend
+    override_during = plan
+    values          = { repository_url = "123456789012.dkr.ecr.us-east-1.amazonaws.com/fixture-backend" }
+  }
+
+  assert {
+    condition = alltrue([
+      output.runtime_images.frontend == "123456789012.dkr.ecr.us-east-1.amazonaws.com/fixture-frontend:frontend-fixture",
+      output.runtime_images.backend == "123456789012.dkr.ecr.us-east-1.amazonaws.com/fixture-backend:backend-fixture",
+      output.runtime_images.checker == "123456789012.dkr.ecr.us-east-1.amazonaws.com/fixture-backend:checker-fixture",
+      output.runtime_images.email_worker == output.runtime_images.backend,
+    ])
+    error_message = "Every ECS service image must be known before its full task definition is known."
+  }
+}
