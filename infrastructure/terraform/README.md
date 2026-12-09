@@ -17,6 +17,26 @@ directory for a new working copy. The profile needs deployment permissions
 and access to describe, start, and stop RDS. On first use, the deployment
 identity needs permission to create `AWSServiceRoleForCloudFrontVPCOrigin`.
 
+## Frontend release images
+
+The frontend repository uses immutable tags. Give each release a new tag and
+record its image digest. The lifecycle rule expires only untagged frontend
+images pushed more than 30 days ago. A tag remains available until an operator
+retires it. These controls were added after the IT 342 demonstration.
+
+Roll out these changes in a separate persistent infrastructure plan. Expect
+an in-place repository update and replacement of the lifecycle policy
+resource. Review that plan separately from runtime start and stop.
+[AWS provider lifecycle policy implementation](https://github.com/hashicorp/terraform-provider-aws/blob/v6.72.0/internal/service/ecr/lifecycle_policy.go).
+
+Before retiring a tag, check the running task definitions, the restore
+configuration, and retained rollback releases. Remove only the obsolete tag
+after confirming that it is unreferenced and recording the retired digest.
+An untagged image that already exceeds the age limit can expire in the next
+lifecycle run. Tagged releases consume billed ECR storage while retained.
+[ECR lifecycle policies](https://docs.aws.amazon.com/AmazonECR/latest/userguide/LifecyclePolicies.html)
+and [ECR pricing](https://aws.amazon.com/ecr/pricing/).
+
 ## Start
 
 ```bash

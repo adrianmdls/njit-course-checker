@@ -1,5 +1,6 @@
 resource "aws_ecr_repository" "frontend" {
-  name = "${var.project_name}-frontend"
+  name                 = "${var.project_name}-frontend"
+  image_tag_mutability = "IMMUTABLE"
 
   image_scanning_configuration {
     scan_on_push = true
@@ -14,18 +15,19 @@ resource "aws_ecr_repository" "frontend" {
   }
 }
 
-# Count tagged and untagged images together, keeping the five newest pushes.
+# Tagged releases stay available until an operator retires the tag.
 resource "aws_ecr_lifecycle_policy" "frontend" {
   repository = aws_ecr_repository.frontend.name
 
   policy = jsonencode({
     rules = [{
       rulePriority = 1
-      description  = "Retain the 5 most recent images"
+      description  = "Expire untagged images older than 30 days"
       selection = {
-        tagStatus   = "any"
-        countType   = "imageCountMoreThan"
-        countNumber = 5
+        tagStatus   = "untagged"
+        countType   = "sinceImagePushed"
+        countUnit   = "days"
+        countNumber = 30
       }
       action = {
         type = "expire"
