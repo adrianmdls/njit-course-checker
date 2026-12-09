@@ -3,6 +3,7 @@
 import os
 import json
 import re
+from contextlib import nullcontext
 from urllib.parse import urlsplit
 
 import requests
@@ -47,6 +48,9 @@ def checker_api_configuration():
         raise CheckerConfigurationError(
             "Set CHECKER_API_TOKEN to the backend's bearer token, with no whitespace or quotes."
         )
+    ca_file = os.getenv("CHECKER_API_CA_FILE")
+    if ca_file is not None and (parts.scheme != "https" or not os.path.isfile(ca_file) or not os.access(ca_file, os.R_OK)):
+        raise CheckerConfigurationError("CHECKER_API_CA_FILE requires a readable CA bundle and an HTTPS CHECKER_API_URL.")
     return url.rstrip("/"), token
 
 
@@ -81,15 +85,21 @@ def _validation_diagnostic(response):
 def _request(method, path, payload=None):
     """Call an internal endpoint without exposing credentials in errors."""
     api_url, token = checker_api_configuration()
+    ca_file = os.getenv("CHECKER_API_CA_FILE")
 
     try:
-        response = requests.request(
-            method, f"{api_url}{path}",
-            json=payload,
-            headers={"Authorization": f"Bearer {token}"},
-            timeout=(5, 30),
-            allow_redirects=False,
-        )
+        with requests.Session() if ca_file else nullcontext() as session:
+            if session:
+                session.trust_env = False
+                session.verify = ca_file
+            request = session.request if session else requests.request
+            response = request(
+                method, f"{api_url}{path}",
+                json=payload,
+                headers={"Authorization": f"Bearer {token}"},
+                timeout=(5, 30),
+                allow_redirects=False,
+            )
         response.raise_for_status()
     except requests.HTTPError as error:
         status = error.response.status_code
@@ -118,7 +128,7 @@ def _request(method, path, payload=None):
         safe_error = requests.HTTPError(f"{message} (HTTP {status}).{detail}")
         safe_error.validation = diagnostic
         raise safe_error from None
-    except requests.RequestException:
+    except OSError:
         # Do not log request headers, response bodies, or exceptions containing URLs.
         raise requests.RequestException(
             "Could not reach the department synchronization backend; check CHECKER_API_URL and connectivity."

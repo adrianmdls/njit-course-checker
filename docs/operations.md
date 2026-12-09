@@ -16,6 +16,38 @@ docker compose up -d --build --wait
 Open <http://localhost:8080>. Use `localhost` so the browser origin matches
 `APP_ORIGIN`. Express and the checker use service names on the Compose network.
 
+## Production Compose
+
+Use a Docker Engine and Compose release that supports
+[`interface_name`](https://docs.docker.com/reference/compose-file/container-spec/#interface_name).
+Set `APP_ORIGIN` to the exact HTTPS browser origin. Terminate browser TLS at a
+trusted reverse proxy in front of the loopback-only Nginx port. Use the
+production overlay for startup and subsequent Compose commands.
+
+```bash
+docker compose -f compose.yaml -f compose.production.yaml up -d --build --wait
+```
+
+Provision a CA and a server certificate signed by that CA. The leaf certificate
+must include `DNS:checker-api` in its subject alternative names and be valid for
+TLS server authentication. Set `CHECKER_TLS_CERT_FILE` to the leaf plus any
+intermediates, `CHECKER_TLS_KEY_FILE` to its unencrypted private key, and
+`CHECKER_TLS_CA_FILE` to the trust bundle. Use absolute host paths outside the
+build contexts. Keep the signing key offline and give the backend container's
+`node` user (UID 1000) read access to the server key without making it
+world-readable. The checker receives only the CA bundle.
+
+Monitor certificate expiration and renew before the leaf or any required CA
+expires. Replace the host files and recreate backend and checker to reload the
+mounts and listener. When changing CAs, first distribute a bundle containing both
+CAs, then deploy the new server chain. Retire the old CA after testing the new
+chain. Verify successful checker requests and confirm that the browser proxy
+returns 404 for the checker routes after recreation.
+
+The checker uses an isolated network for the TLS connection and a separate
+bridge for Banner access with normal certificate trust. Use
+`compose.smtp.yaml` and the `email` profile for production email delivery.
+
 ## Email Setup
 
 Set `EMAIL_ENABLED=true` and generate two separate values with

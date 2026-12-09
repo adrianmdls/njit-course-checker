@@ -115,6 +115,15 @@ RUN_BROWSER_TESTS=1 python3 -B tests/integration/test_pipeline.py \
   PipelineTests.test_disposable_authentication_browser_lifecycle
 ```
 
+## Production Compose Checker
+
+Run the production overlay with a disposable database and temporary certificates.
+This requires OpenSSL and Docker Compose with support for `interface_name`.
+
+```bash
+python3 -B tests/integration/test_production_compose.py
+```
+
 ## Email Tests
 
 Run the local database provisioning suite with Docker Compose and host Python 3.

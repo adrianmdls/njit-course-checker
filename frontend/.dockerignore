@@ -57,6 +57,13 @@ Thumbs.db
 # =========================================
 Dockerfile
 .dockerignore
+**/checker-tls/
+**/*.key
+**/*.pem
+**/*.crt
+**/*.csr
+**/*.p12
+**/*.pfx
 docker-compose.yml
 docker-compose.override.yml
  

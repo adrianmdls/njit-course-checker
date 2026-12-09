@@ -7,6 +7,14 @@
 **/.env.*
 !.env.example
 
+**/checker-tls/
+**/*.key
+**/*.pem
+**/*.crt
+**/*.csr
+**/*.p12
+**/*.pfx
+
 **/.venv/
 venv/
 env/
