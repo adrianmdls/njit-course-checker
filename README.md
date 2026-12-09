@@ -36,7 +36,7 @@ Install Git and Docker with Compose. Docker needs internet access to build the
 images, and the checker needs access to Banner.
 
 ```bash
-git clone --branch multi-container https://github.com/adrianmdls/njit-course-checker.git
+git clone https://github.com/adrianmdls/njit-course-checker.git
 cd njit-course-checker
 cp .env.example .env
 ```
