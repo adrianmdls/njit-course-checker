@@ -77,6 +77,9 @@ prepare_operation() {
     *) fail "Terraform plan failed with exit code $plan_result." ;;
   esac
   validate_plan "$enabled"
+  if [[ "$enabled" == true ]]; then
+    check_runtime_images
+  fi
   status=$(rds_status)
   printf 'Current RDS status: %s\n' "$status"
 }
@@ -129,6 +132,45 @@ validate_plan() {
           error("The email-enabled runtime plan does not include the email worker service.")
         else true end
     ' >/dev/null || fail 'The saved plan did not pass runtime safety checks.'
+}
+
+check_runtime_images() {
+  local images image repository tag details digest
+  local registry="$expected_account.dkr.ecr.$aws_region.amazonaws.com"
+  local tagged_image='^([a-z0-9][a-z0-9._/-]*):([A-Za-z0-9_][A-Za-z0-9_.-]{0,127})$'
+
+  # Use the task definitions on the saved plan, including unchanged services.
+  # Only ECS services start here. The one-shot initializer is omitted.
+  images=$(tf show -json "$plan_file" | jq -er '
+    .planned_values.root_module.resources as $resources
+    | [$resources[] | select(.mode == "managed" and .type == "aws_ecs_service") | .address] as $services
+    | [$services[] | sub("^aws_ecs_service[.]"; "aws_ecs_task_definition.") as $task
+      | [$resources[] | select(.address == $task)]
+      | if length != 1 then error("Missing planned task definition for an ECS service.") else .[0] end
+      | (try (.values.container_definitions | fromjson) catch null)
+      | if type != "array" or length == 0 then error("Missing planned container definitions.") else .[] end
+      | if (.image | type) != "string" or (.image | length) == 0
+        then error("Missing planned container image.") else .image end]
+    | unique
+    | if length == 0 then error("No runtime images were found.") else .[] end
+  ') || fail 'Unable to read the runtime images from the saved plan.'
+
+  while IFS= read -r image; do
+    if [[ "$image" != "$registry/"* || ! ${image#"$registry/"} =~ $tagged_image ]]; then
+      fail 'A planned runtime image is outside the expected registry or has no valid tag.'
+    fi
+    repository=${BASH_REMATCH[1]}
+    tag=${BASH_REMATCH[2]}
+    details=$(aws_cli ecr describe-images --registry-id "$expected_account" --repository-name "$repository" \
+      --image-ids "imageTag=$tag" --output json) || fail "Unable to verify ECR image $repository:$tag."
+    digest=$(jq -er --arg account "$expected_account" --arg repository "$repository" --arg tag "$tag" '
+      [.imageDetails[]? | select(.registryId == $account and .repositoryName == $repository
+        and (.imageTags | index($tag)) != null and (.imageStatus // "ACTIVE") == "ACTIVE")
+        | .imageDigest | select(type == "string" and test("^sha256:[a-f0-9]{64}$"))]
+      | if length == 1 then .[0] else empty end
+    ' <<< "$details") || fail "ECR image $repository:$tag is unavailable or its digest could not be verified."
+    printf 'Verified ECR image %s:%s (%s).\n' "$repository" "$tag" "$digest"
+  done <<< "$images"
 }
 
 confirm_operation() {

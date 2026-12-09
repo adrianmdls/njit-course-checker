@@ -44,6 +44,11 @@ and [ECR pricing](https://aws.amazon.com/ecr/pricing/).
 ```
 
 Review the saved plan from `runtime.tfvars` and type `yes` to apply it.
+Before prompting, the script checks the image tags used by the saved ECS
+service definitions. The deployment profile needs `ecr:DescribeImages`.
+An unavailable tag stops restoration before any RDS state change or Terraform
+apply. The one-shot initializer is checked separately when it is needed.
+
 The script starts RDS if needed and waits for it to become available. The
 VPC origin and then the distribution each need time to reach `Deployed`.
 Terraform looks up `CloudFront-VPCOrigins-Service-SG` in the project VPC after
