@@ -4,7 +4,6 @@ import assert from 'node:assert/strict'
 import { spawn, execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
 import { basename, isAbsolute, join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 
@@ -71,6 +70,11 @@ try {
     }
     const page = await evaluate('({url:location.href, text:document.body?.innerText.slice(0,1200)})')
     throw new Error(`Timed out: ${expression}; page=${JSON.stringify(page)}; runtime=${JSON.stringify(errors)}`)
+  }
+  const reload = async () => {
+    const previous = await evaluate('performance.timeOrigin')
+    await send('Page.reload')
+    await waitFor(`performance.timeOrigin !== ${previous} && Boolean(document.body)`)
   }
   const pressKey = async (key, windowsVirtualKeyCode) => {
     const input = { key, code: key, windowsVirtualKeyCode }
@@ -283,10 +287,10 @@ try {
   await send('Input.dispatchKeyEvent', { type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27 })
   await waitFor(`!document.querySelector('[role=tooltip]:popover-open')`)
   await evaluate(`document.activeElement.blur(); window.scrollTo(0,0)`)
-  await writeFile(join(tmpdir(), 'njit-course-ux-search-desktop.png'), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
+  await writeFile(join(profile, 'search-desktop.png'), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
   assert.ok(await evaluate(`document.documentElement.scrollWidth<=innerWidth`))
-  await writeFile(join(tmpdir(), 'njit-course-ux-search-mobile.png'), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
+  await writeFile(join(profile, 'search-mobile.png'), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false })
   console.log('Spring department request:', requests.at(-1).search, 'HTTP', responses.at(-1).response.status, JSON.stringify(unfiltered.pagination))
   await evaluate(`document.querySelector('#search-department').focus(); document.querySelector('#search-department').click()`)
@@ -375,7 +379,7 @@ try {
   await waitFor(`!document.getElementById('search-term')`)
   await evaluate(`button('Search Courses').click()`)
   await waitFor(cleared)
-  await send('Page.reload')
+  await reload()
   await waitFor(`location.pathname==='/dashboard' && Boolean(button('Search Courses'))`)
   await evaluate(`button('Search Courses').click()`)
   await waitFor(cleared)
@@ -434,7 +438,7 @@ try {
     && getComputedStyle(${notify}.firstElementChild).backgroundColor==='rgb(214, 0, 0)' && (${thumbOffset}) > 20`)
   assert.equal(watchlistRequests.at(-1).method, 'PATCH')
   assert.equal(new URL(watchlistRequests.at(-1).url).pathname, preferencePath)
-  await send('Page.reload')
+  await reload()
   await waitFor(`${notify}?.getAttribute('aria-checked')==='true' && !${notify}.disabled`)
   await evaluate(`${notify}.lastElementChild.click()`)
   await waitFor(`${notify}?.getAttribute('aria-checked')==='false' && ${notify}.querySelector('.lucide-bell-off') && (${thumbOffset}) < 4`)
@@ -468,7 +472,7 @@ try {
     JSON.stringify([active, sectionId])], { timeout: 15000 })
   try {
     setActivity(false)
-    await send('Page.reload')
+    await reload()
     await waitFor(`document.querySelectorAll('tbody tr').length===1 && document.body.textContent.includes('Unavailable')`)
     assert.deepEqual(await summary(), { Watched: 1, Open: 0, Closed: 0, Other: 1 })
     assert.ok(await evaluate(`document.body.textContent.includes('Last Checked')`))
@@ -486,10 +490,10 @@ try {
   await evaluate(`button('Watchlist').click()`)
   await waitFor(`document.querySelectorAll('tbody tr').length===1 && document.querySelector('tbody tr').children[6].textContent.trim()==='Open'`)
   assert.deepEqual(await summary(), { Watched: 1, Open: 1, Closed: 0 })
-  await send('Page.reload')
+  await reload()
   await waitFor(`location.pathname==='/dashboard' && document.querySelectorAll('tbody tr').length===1 && !document.body.textContent.includes('Loading your watchlist')`)
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false })
-  await writeFile(join(tmpdir(), 'njit-phase3-watchlist-desktop.png'), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
+  await writeFile(join(profile, 'watchlist-desktop.png'), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
   await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true })
   await evaluate(`new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))`)
   await evaluate(`window.scrollTo(0,0)`)
@@ -502,7 +506,7 @@ try {
   await evaluate(`document.activeElement.blur()`)
   await waitFor(`!document.querySelector('[role=tooltip]:popover-open')`)
   await evaluate(`document.querySelector('table').parentElement.scrollLeft=0;window.scrollTo(0,0)`)
-  await writeFile(join(tmpdir(), 'njit-phase3-watchlist-mobile.png'), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
+  await writeFile(join(profile, 'watchlist-mobile.png'), Buffer.from((await send('Page.captureScreenshot', { format: 'png' })).data, 'base64'))
   await send('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false })
   await evaluate(`button('Search Courses').click()`)
   await waitFor(`Boolean(document.querySelector('#search-term option[value="202710"]')) && !document.body.textContent.includes('Loading your watchlist')`)
@@ -513,7 +517,7 @@ try {
   await evaluate(`button('Watchlist').click()`)
   await waitFor(`document.querySelectorAll('tbody tr').length===1 && !document.body.textContent.includes('Loading your watchlist')`)
   await send('Network.setBlockedURLs', { urls: [`${origin}/api/watchlist`] })
-  await send('Page.reload')
+  await reload()
   await waitFor(`Boolean(button('Retry watchlist'))`)
   assert.ok(await evaluate(`document.body.textContent.includes('Unable to load your watchlist')`))
   assert.deepEqual(await summary(), {})
@@ -617,7 +621,7 @@ try {
   await waitFor(`document.body.textContent.includes('Your watchlist is empty.') && document.activeElement?.id==='watchlist-heading'`)
   assert.deepEqual(await summary(), { Watched: 0, Open: 0, Closed: 0 })
   assert.equal(deleteCount(), beforeRemoval + 2)
-  await send('Page.reload')
+  await reload()
   await waitFor(`location.pathname==='/dashboard' && document.body.textContent.includes('Your watchlist is empty.')`)
   console.log('PASS Watchlist summary, responsive anchored confirmation, keyboard and outside dismissal, failure recovery, and account-switch isolation')
   // Expire the actual database session; leave its signed browser cookie intact.
