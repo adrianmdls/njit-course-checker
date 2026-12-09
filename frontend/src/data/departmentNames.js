@@ -3,7 +3,7 @@
 // https://catalog.njit.edu/undergraduate/academic-policies-procedures/course-codes/
 // https://catalog.njit.edu/graduate/academic-policies-procedures/course-codes/
 // MNE follows the Manufacturing Systems Engineering program; ET follows the
-// Engineering Technology program (see docs/department-verification.json).
+// Engineering Technology program (see tests/fixtures/department-verification.json).
 export default {
   ACCT: 'Accounting', AD: 'Art and Design', ARCH: 'Architecture', AS: 'Aerospace Studies',
   BDS: 'Business Data Science', BINF: 'Biomedical Informatics', BIOL: 'Biology',

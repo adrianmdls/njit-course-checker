@@ -16,7 +16,7 @@ valid response can still omit sections. See
 
 The [department list](../../src/departments.json) contains 82 NJIT subject codes. The reviewed list came
 from the undergraduate and graduate catalogs, with ET and MNE supported by
-program listings. [Department verification](../department-verification.json)
+program listings. [Department verification](../../tests/fixtures/department-verification.json)
 records the sources, exclusions, and unconfirmed codes. The list establishes
 catalog membership. Banner offerings can vary by term.
 
