@@ -5,6 +5,7 @@ const { test } = require('node:test');
 const { setTimeout: delay } = require('node:timers/promises');
 const mysql = require('mysql2/promise');
 const { runWorker } = require('../src/email-worker');
+const { createWorkerHealth } = require('../src/email-worker-health');
 const { readOrigin } = require('../src/email-messages');
 const { readVerificationKey, generateVerificationToken, digestVerificationToken,
   verificationJobKey, encryptVerificationToken } = require('../src/verification-token');
@@ -19,6 +20,35 @@ test('worker accepts exact origins and requires HTTPS in production', () => {
     assert.throws(() => readOrigin({ APP_ENV: 'production', APP_ORIGIN }), /APP_ORIGIN/);
   }
   assert.equal(readOrigin({ APP_ENV: 'development', APP_ORIGIN: 'http://localhost:8080' }), 'http://localhost:8080');
+});
+
+test('worker liveness follows loop progress while an independent SMTP probe is pending or fails', async () => {
+  let now = 0;
+  let probes = 0;
+  const pending = Promise.withResolvers();
+  const health = createWorkerHealth(true, { verify() { probes++; return pending.promise; } }, () => {}, () => now);
+  assert.deepEqual(health.liveness(), { status: 'unavailable' });
+  health.progress();
+  health.poll();
+  await delay(0);
+  now = 60000;
+  health.progress();
+  health.poll();
+  assert.equal(probes, 1);
+  assert.deepEqual(health.liveness(), { status: 'live' });
+  assert.deepEqual(health.snapshot(), { status: 'smtp_unavailable' });
+  health.observeSend(accepted);
+  pending.reject(new Error('SMTP verify timed out'));
+  await delay(0);
+  assert.deepEqual(health.snapshot(), { status: 'ready' }, 'a stale probe cannot overwrite a newer send');
+  health.observeSend(null, { code: 'EMAIL_UNAVAILABLE' });
+  assert.deepEqual(health.snapshot(), { status: 'smtp_unavailable' });
+  assert.deepEqual(health.liveness(), { status: 'live' });
+  now += 65001;
+  assert.deepEqual(health.liveness(), { status: 'unavailable' });
+  health.stop();
+  health.progress();
+  assert.deepEqual(health.liveness(), { status: 'stopping' });
 });
 
 async function until(check) {
@@ -84,9 +114,9 @@ test('MariaDB worker eligibility, lifecycle, and terminal outcomes', {
     return { token, dedupe, payload: encryptVerificationToken(key, token, 2, dedupe) };
   };
   const mailer = { async send(message) { deliveries.push(message); return accepted; } };
-  function start({ enabled = true, sender = mailer, databasePool = pool, sendIntervalMs = 0 } = {}) {
+  function start({ enabled = true, sender = mailer, databasePool = pool, sendIntervalMs = 0, health } = {}) {
     const controller = new AbortController();
-    const work = runWorker(databasePool, { key, origin, lockName, enabled, mailer: sender }, {
+    const work = runWorker(databasePool, { key, origin, lockName, enabled, mailer: sender, health }, {
       signal: controller.signal, pollMs: 10, sendIntervalMs, log: (event, fields) => logEntries.push({ event, ...fields }),
     });
     work.catch(() => {}); // The test explicitly awaits or asserts the result.
@@ -241,15 +271,21 @@ test('MariaDB worker eligibility, lifecycle, and terminal outcomes', {
     const second = await enqueueCourse();
     const entered = Promise.withResolvers();
     const release = Promise.withResolvers();
-    const owner = start({ sender: { async send() { entered.resolve(); return release.promise; } } });
+    let progress = 0;
+    let stopped = false;
+    const health = { progress() { progress++; }, poll() {}, observeSend() {}, stop() { stopped = true; } };
+    const owner = start({ health, sender: { async send() { entered.resolve(); return release.promise; } } });
     try {
       await Promise.race([entered.promise, owner.work.then(() => assert.fail('Worker exited before sending'))]);
+      const beforeSmtp = progress;
+      await until(() => progress > beforeSmtp);
       assert.equal((await getJob(first)).attempt_count, 1);
       await start({ sender: { async send() { assert.fail('A second worker sent email'); } } }).work;
       assert.ok(logEntries.some(entry => entry.event === 'email_worker_lock_busy'));
       await pool.execute(`UPDATE EmailOutbox SET status = 'cancelled', payload = NULL,
         finished_at = UTC_TIMESTAMP(6), last_error_code = 'notifications_disabled' WHERE id = ?`, [first]);
     } finally { owner.stop(); release.resolve(accepted); await owner.work; }
+    assert.ok(stopped);
     await assertTerminal(first, 'cancelled', 'notifications_disabled', 1);
     assert.equal((await getJob(second)).attempt_count, 0);
     await runUntil(async () => (await getJob(second)).status === 'accepted');
@@ -259,12 +295,14 @@ test('MariaDB worker eligibility, lifecycle, and terminal outcomes', {
     const id = await enqueueCourse();
     const entered = Promise.withResolvers();
     const release = Promise.withResolvers();
-    const owner = start({ sender: { async send() { entered.resolve(); return release.promise; } } });
+    const health = createWorkerHealth(false, {}, () => {});
+    const owner = start({ health, sender: { async send() { entered.resolve(); return release.promise; } } });
     try {
       await Promise.race([entered.promise, owner.work.then(() => assert.fail('Worker exited before sending'))]);
       const [[holder]] = await pool.execute('SELECT IS_USED_LOCK(?) AS id', [lockName]);
       assert.ok(Number.isInteger(holder.id));
       await admin.query(`KILL CONNECTION ${holder.id}`);
+      await until(() => health.liveness().status === 'stopping');
     } finally { release.resolve(accepted); }
     await assert.rejects(owner.work);
     assert.equal((await getJob(id)).status, 'pending');

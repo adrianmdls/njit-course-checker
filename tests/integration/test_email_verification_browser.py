@@ -198,6 +198,9 @@ class EmailVerificationBrowserTests(unittest.TestCase):
           .then(async r => console.log(JSON.stringify([r.status, await r.json()])))"""
         self.assertEqual(json.loads(command("exec", "-T", "email-worker", "node", "-e", health)),
                          [503, {"status": "smtp_unavailable"}])
+        self.assertEqual(json.loads(command("exec", "-T", "email-worker", "node", "-e",
+                                            health.replace("/health", "/live"))),
+                         [200, {"status": "live"}])
 
         command("up", "-d", "--no-build", "mailpit")
         ready(healthy)

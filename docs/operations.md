@@ -209,7 +209,7 @@ same `logs` and `exec` arguments.
 ```bash
 docker compose --profile email --profile mailpit logs --tail=100 email-worker
 docker compose --profile email --profile mailpit exec -T email-worker node -e \
-  "fetch('http://127.0.0.1:3001/health').then(r => r.text()).then(console.log)"
+  "Promise.all(['live', 'health'].map(p => fetch('http://127.0.0.1:3001/' + p).then(r => r.text()))).then(console.log)"
 ```
 
 To check the outbox before switching providers or during an outage, run this
