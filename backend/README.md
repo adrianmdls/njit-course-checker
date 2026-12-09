@@ -314,8 +314,11 @@ for separate processes with a private network path.
 When idle, the worker checks for due jobs every five seconds. Temporary
 failures retry after five minutes, up to three attempts and before the job's
 deadline. Permanent errors or exhausted attempts fail the job. Expired and
-ineligible jobs are canceled. The worker rechecks the course, watch, recipient,
-and pending job after reserving the attempt. It holds no row locks during SMTP.
+ineligible jobs are canceled. Ingestion cancels older pending notifications
+when an observed section advances to a new revision. Cancellation and any
+replacement job commit with the section update. The worker rechecks the course,
+watch, recipient, and pending job after reserving the attempt. It holds no row
+locks during SMTP.
 An opt-out, watch deletion, or section change committed after that final read
 can arrive too late to prevent SMTP acceptance. Acceptance means the server
 took the message, which can still bounce. A crash after acceptance but before the
