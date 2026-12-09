@@ -2,6 +2,7 @@ locals {
   email_worker_name        = "${var.project_name}-email-worker"
   email_worker_enabled     = local.backend_enabled && var.enable_email
   email_worker_health_port = 3001
+  email_worker_probe_url   = "http://127.0.0.1:${local.email_worker_health_port}${var.email_worker_health_path}"
 }
 
 # Populate these persistent entries outside Terraform before enabling email.
@@ -89,7 +90,7 @@ resource "aws_ecs_task_definition" "email_worker" {
       { name = "EMAIL_TOKEN_ENCRYPTION_KEY", valueFrom = aws_secretsmanager_secret.email_token_key.arn },
     ]
     healthCheck = {
-      command     = ["CMD", "node", "-e", "fetch('http://127.0.0.1:${local.email_worker_health_port}/health').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
+      command     = ["CMD", "node", "-e", "fetch('${local.email_worker_probe_url}', { signal: AbortSignal.timeout(8000), redirect: 'error' }).then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"]
       interval    = 30
       timeout     = 10
       retries     = 3

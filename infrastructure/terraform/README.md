@@ -77,6 +77,18 @@ backend and worker health, and Cloud Map for registration-to-task matching.
 Nginx refreshes cached backend answers after 10 seconds. DNS convergence and
 cached records can cause brief failures during task replacement.
 
+### Worker liveness cutover
+
+The ECS worker container health check defaults to `/live`. The backend still
+uses `/health` for delivery readiness. The checked-in runtime configuration
+selects `/health` for the existing `m3-email` image from the academic
+deployment. When restoring that image, use its existing probe path.
+
+After publishing a backend image that serves `/live`, test both endpoints on
+that image and update `backend_image_tag` and `email_worker_health_path` to
+the new tag and `/live` in the same runtime change. During an SMTP outage,
+the new container check stays healthy while `/health` signals delayed delivery.
+
 ## Demonstrate task replacement
 
 1. Record the service counts, task IDs, private IPs and AZ placement.
