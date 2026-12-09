@@ -223,9 +223,11 @@ returns `verification_email_queued: false`. Signed-in users have normal app
 access. Verification POST routes return `503` to signed-in users in this mode.
 
 When email is enabled, an unverified user can sign in, check `/api/auth/me`,
-request or confirm a link, correct their address, and sign out. Course,
-watchlist, and account settings requests return `403` with code
-`EMAIL_VERIFICATION_REQUIRED`. Login and `/api/auth/me` include the boolean
+request or confirm a link, correct their address, and sign out. The
+verification screen also links to password-confirmed account deletion.
+Course, watchlist, and password-change requests require verification and
+return `403` with code `EMAIL_VERIFICATION_REQUIRED` before verification.
+Login and `/api/auth/me` include the boolean
 `email_verification_required`. Public health and checker authentication work
 independently of email verification.
 

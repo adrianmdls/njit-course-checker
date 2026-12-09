@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { Link, useLocation } from 'react-router'
 import { Mail } from 'lucide-react'
 import { authRequest, useAuth } from '../auth'
 
@@ -12,6 +13,7 @@ function retryDeadline(header, now) {
 
 export default function VerificationRequired() {
   const { user, refresh, verificationChanged } = useAuth()
+  const { state } = useLocation()
   const [pending, setPending] = useState('')
   const [checking, setChecking] = useState(false)
   const [message, setMessage] = useState('')
@@ -189,6 +191,9 @@ export default function VerificationRequired() {
             </button>
           </form>
         </details>
+        <Link to="/delete-account" state={state} className="block text-sm font-semibold text-njit underline">
+          Delete your account
+        </Link>
       </section>
     </div>
   )

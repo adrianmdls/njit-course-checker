@@ -342,6 +342,17 @@ try {
     await verificationRequired()
     assert.ok(await evaluate("!document.querySelector('header a[href=\"/dashboard\"], header a[href=\"/account\"]')"))
   }
+  await followLink('/delete-account')
+  await waitPage("location.pathname === '/delete-account' && Boolean(button('Delete Account'))",
+    'password-confirmed deletion before verification')
+  assert.ok(await evaluate("!document.getElementById('account-newPassword')"))
+  await click('Delete Account')
+  await evaluate("fill('delete-account-password', 'wrong password'); document.querySelector('dialog button[type=submit]').click()")
+  await waitPage(text('dialog [role=alert]', 'Current password is incorrect.'), 'incorrect password rejected')
+  await click('Cancel')
+  await followLink(requiredPath)
+  await verificationRequired()
+  assert.equal((await request('/api/auth/me')).body.user.id, pendingUser.id)
   for (const [path, method, body] of [
     ['/api/courses/options'], ['/api/courses?term=202710&subject=CS'], ['/api/watchlist'],
     ['/api/watchlist', 'POST', { section_id: 1 }], ['/api/watchlist/1', 'PATCH', { notifications_enabled: true }],

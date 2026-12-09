@@ -173,7 +173,7 @@ test('MariaDB account mutations using the AWS application grants', {
     assert.equal(row.password_hash === hash, true);
   });
 
-  await t.test('auth, verification, exact origin and expected-account protection apply to both routes', async () => {
+  await t.test('both mutations require a bound session and same-origin JSON while password changes require verification', async () => {
     const user = await seed('guards');
     const pending = await seed('unverified', false);
     const cookie = await signIn(user);
@@ -186,9 +186,13 @@ test('MariaDB account mutations using the AWS application grants', {
       }
       assert.equal((await request(path, { user, cookie, body, headers: { 'Content-Type': 'text/plain' } })).status, 415);
       assert.equal((await request(path, { user: pending, cookie, body })).body.code, 'ACCOUNT_CHANGED');
-      assert.equal((await request(path, { user: pending, cookie: pendingCookie, body })).body.code, 'EMAIL_VERIFICATION_REQUIRED');
       assert.equal((await me(cookie)).status, 200);
     }
+    assert.equal((await change(pending, pendingCookie)).body.code, 'EMAIL_VERIFICATION_REQUIRED');
+    assert.equal((await request('auth/delete-account', { user, cookie: pendingCookie,
+      body: { currentPassword: original } })).body.code, 'ACCOUNT_CHANGED');
+    assert.equal((await remove(pending, pendingCookie, 'wrong')).status, 400);
+    assert.equal((await me(pendingCookie)).body.user.email_verification_required, true);
   });
 
   await t.test('rotation preserves the absolute deadline and rejects legacy and replayed cookies across restart', async () => {
@@ -281,11 +285,13 @@ test('MariaDB account mutations using the AWS application grants', {
     assert.equal((await me(stale.cookie)).status, 401);
   });
 
-  await t.test('deletion cascades through target data under the restricted role, preserving the shared catalog and other users', async () => {
-    const user = await seed('delete_target');
+  await t.test('deletion before verification cascades through target data under the restricted role', async () => {
+    const user = await seed('delete_target', false);
     const other = await seed('surviving_user');
-    const caller = await signIn(user);
-    const device = await signIn(user);
+    const callerLogin = await login(user);
+    assert.equal(callerLogin.body.user.email_verification_required, true);
+    const caller = callerLogin.cookie;
+    const device = (await login(user)).cookie;
     const unaffected = await signIn(other);
     await root.query("INSERT INTO Courses (id, subject, course_number, title) VALUES (1, 'CS', '100', 'Shared course')");
     await root.query("INSERT INTO Sections (id, subject, term, crn, course_id) VALUES (1, 'CS', '202710', '12345', 1)");

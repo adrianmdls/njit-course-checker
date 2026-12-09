@@ -309,7 +309,7 @@ module.exports = async function createAuth(pool, { emailDeliveryReady = async ()
     }
     res.json({ session: 'rotated' });
   });
-  router.post('/delete-account', requireAuth, requireAccount, accountLimit, async (req, res) => {
+  router.post('/delete-account', requireSession, requireAccount, accountLimit, async (req, res) => {
     const { currentPassword } = req.body || {};
     if (!validPassword(currentPassword, 1)) return fieldError(res, 400, { currentPassword: currentPasswordRequired });
     if (!await verifyCurrentPassword(req, res, currentPassword)) return;
