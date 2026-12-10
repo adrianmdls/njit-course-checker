@@ -1,5 +1,8 @@
 # NJIT Course Availability Checker
 
+[![Live Website](https://img.shields.io/badge/Live_Website-Course_Checker-red?style=for-the-badge)](https://coursechecker.adrianmds.com)
+[![Release](https://img.shields.io/github/v/release/adrianmdls/njit-course-checker?style=for-the-badge)](https://github.com/adrianmdls/njit-course-checker/releases/latest)
+
 A self-hosted web application for monitoring NJIT course availability.
 Search by term and department, check section availability and seat counts,
 and save sections to a personal watchlist. The checker periodically syncs
